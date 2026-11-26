@@ -1,6 +1,5 @@
 package com.example.verdantacre.ui
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -19,11 +18,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.verdantacre.model.Crop
 import com.example.verdantacre.model.CropCatalog
+import com.example.verdantacre.model.Player
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CropPickerBottomSheet(
-    playerLevel: Int,
+    player: Player,
     seasonalBonusCrops: Set<String>,
     onDismiss: () -> Unit,
     onCropSelected: (Crop) -> Unit
@@ -51,8 +51,32 @@ fun CropPickerBottomSheet(
                 text = "🌱 Select Crop to Plant",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(bottom = 12.dp)
+                modifier = Modifier.padding(bottom = 8.dp)
             )
+
+            // Active Crop Bonuses Summary Banner
+            Surface(
+                color = Color(0xFFE8F5E9),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 10.dp)
+            ) {
+                Column(modifier = Modifier.padding(10.dp)) {
+                    Text(
+                        text = "✨ Active Crop Bonuses",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                        color = Color(0xFF1B5E20)
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "🏆 Tier ${player.tier} Bonus: +${(player.tier * 20)}% Sell Price • +${(player.tier * 15)}% Speed",
+                        fontSize = 11.sp,
+                        color = Color(0xFF2E7D32)
+                    )
+                }
+            }
 
             // Filter Chips
             Row(
@@ -99,11 +123,12 @@ fun CropPickerBottomSheet(
                     .padding(bottom = 16.dp)
             ) {
                 items(filteredCrops, key = { it.id }) { crop ->
-                    val isUnlocked = playerLevel >= crop.unlockLevel
+                    val isUnlocked = player.level >= crop.unlockLevel
                     val isSeasonalBonus = seasonalBonusCrops.contains(crop.id)
 
                     CropCard(
                         crop = crop,
+                        player = player,
                         isUnlocked = isUnlocked,
                         isSeasonalBonus = isSeasonalBonus,
                         onSelect = {
@@ -121,10 +146,19 @@ fun CropPickerBottomSheet(
 @Composable
 private fun CropCard(
     crop: Crop,
+    player: Player,
     isUnlocked: Boolean,
     isSeasonalBonus: Boolean,
     onSelect: () -> Unit
 ) {
+    val seasonalMultiplier = if (isSeasonalBonus) 2.0f else 1.0f
+    val tierMultiplier = player.cropSellBonusMultiplier
+    val totalSellPrice = (crop.baseSellPrice * seasonalMultiplier * tierMultiplier).toLong().coerceAtLeast(1L)
+    val basePrice = crop.baseSellPrice.toLong()
+    val bonusPrice = (totalSellPrice - basePrice).coerceAtLeast(0L)
+
+    val effectiveGrowthSec = (crop.growthTimeSeconds / player.speedBonusMultiplier).toInt().coerceAtLeast(1)
+
     val bgColor = if (!isUnlocked) {
         MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
     } else if (isSeasonalBonus) {
@@ -173,22 +207,46 @@ private fun CropCard(
                 Spacer(modifier = Modifier.height(6.dp))
 
                 if (isUnlocked) {
+                    // Growth Time (adjusted for speed bonus)
                     Row(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "⏱️ ${crop.growthTimeSeconds}s",
-                            fontSize = 12.sp
+                            text = if (player.speedBonusMultiplier > 1.0f) "⚡ ${effectiveGrowthSec}s" else "⏱️ ${crop.growthTimeSeconds}s",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium
                         )
 
-                        val priceText = if (isSeasonalBonus) "${crop.baseSellPrice * 2}🪙" else "${crop.baseSellPrice}🪙"
                         Text(
-                            text = priceText,
-                            fontSize = 12.sp,
+                            text = "Total: $totalSellPrice 🪙",
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
-                            color = if (isSeasonalBonus) Color(0xFFE65100) else Color(0xFF2E7D32)
+                            color = if (bonusPrice > 0) Color(0xFFE65100) else Color(0xFF2E7D32)
                         )
+                    }
+
+                    Spacer(modifier = Modifier.height(2.dp))
+
+                    // Base & Bonus Price Breakdown
+                    Row(
+                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Base: $basePrice 🪙",
+                            fontSize = 10.sp,
+                            color = Color.Gray
+                        )
+                        if (bonusPrice > 0) {
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "(+$bonusPrice 🪙 bonus)",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFE65100)
+                            )
+                        }
                     }
                 } else {
                     Badge(

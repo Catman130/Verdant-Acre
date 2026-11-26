@@ -6,7 +6,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -22,7 +22,7 @@ fun SiloDialog(
     silo: Silo,
     seasonalBonusCrops: Set<String>,
     onDismiss: () -> Unit,
-    onSellItem: (String) -> Unit,
+    onSellItem: (itemId: String, quantity: Int) -> Unit,
     onSellAll: () -> Unit,
     onUpgradeSilo: () -> Unit
 ) {
@@ -69,68 +69,18 @@ fun SiloDialog(
                     }
                 } else {
                     LazyColumn(
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 260.dp)
+                            .heightIn(max = 340.dp)
                     ) {
-                        items(items) { (itemId, qty) ->
-                            val crop = CropCatalog.getCropById(itemId)
-                            val animal = AnimalCatalog.getAnimalById(itemId)
-
-                            val icon = crop?.icon ?: animal?.icon ?: "📦"
-                            val name = crop?.name ?: animal?.productName ?: itemId
-                            val basePrice = crop?.baseSellPrice ?: animal?.baseSellPrice ?: 10
-                            val isSeasonalBonus = crop != null && seasonalBonusCrops.contains(crop.id)
-                            val unitPrice = if (isSeasonalBonus) basePrice * 2 else basePrice
-                            val totalPrice = unitPrice.toLong() * qty
-
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .padding(10.dp)
-                                        .fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(text = icon, fontSize = 24.sp)
-                                    Spacer(modifier = Modifier.width(10.dp))
-
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Text(text = name, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                            if (isSeasonalBonus) {
-                                                Spacer(modifier = Modifier.width(4.dp))
-                                                Surface(
-                                                    color = Color(0xFFFF9800),
-                                                    shape = RoundedCornerShape(4.dp)
-                                                ) {
-                                                    Text(
-                                                        text = "2x",
-                                                        color = Color.White,
-                                                        fontSize = 9.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-                                                    )
-                                                }
-                                            }
-                                        }
-                                        Text(text = "Qty: $qty • $unitPrice 🪙 ea", fontSize = 12.sp, color = Color.Gray)
-                                    }
-
-                                    Button(
-                                        onClick = { onSellItem(itemId) },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32))
-                                    ) {
-                                        Text(text = "Sell ($totalPrice 🪙)", fontSize = 11.sp)
-                                    }
-                                }
-                            }
+                        items(items, key = { it.key }) { (itemId, qty) ->
+                            SiloItemRow(
+                                itemId = itemId,
+                                qty = qty,
+                                seasonalBonusCrops = seasonalBonusCrops,
+                                onSellItem = onSellItem
+                            )
                         }
                     }
                 }
@@ -152,4 +102,134 @@ fun SiloDialog(
             }
         }
     )
+}
+
+@Composable
+private fun SiloItemRow(
+    itemId: String,
+    qty: Int,
+    seasonalBonusCrops: Set<String>,
+    onSellItem: (itemId: String, quantity: Int) -> Unit
+) {
+    val crop = CropCatalog.getCropById(itemId)
+    val animal = AnimalCatalog.getAnimalById(itemId)
+
+    val icon = crop?.icon ?: animal?.icon ?: "📦"
+    val name = crop?.name ?: animal?.productName ?: itemId
+    val basePrice = crop?.baseSellPrice ?: animal?.baseSellPrice ?: 10
+    val isSeasonalBonus = crop != null && seasonalBonusCrops.contains(crop.id)
+    val unitPrice = if (isSeasonalBonus) basePrice * 2 else basePrice
+
+    var selectedQty by remember(itemId, qty) { mutableStateOf(qty) }
+    val safeQty = selectedQty.coerceIn(1, qty)
+    val totalSellPrice = unitPrice.toLong() * safeQty
+
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp))
+    ) {
+        Column(
+            modifier = Modifier
+                .padding(10.dp)
+                .fillMaxWidth()
+        ) {
+            // Header: Icon, Name, Unit price & stock
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(text = icon, fontSize = 24.sp)
+                Spacer(modifier = Modifier.width(10.dp))
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(text = name, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        if (isSeasonalBonus) {
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Surface(
+                                color = Color(0xFFFF9800),
+                                shape = RoundedCornerShape(4.dp)
+                            ) {
+                                Text(
+                                    text = "2x",
+                                    color = Color.White,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
+                    }
+                    Text(text = "Stock: $qty • $unitPrice 🪙 ea", fontSize = 11.sp, color = Color.Gray)
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // Presets & Minus/Plus Quantity Controls
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // Preset Chips: 1, 5, 10, Max
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    listOf(1, 5, 10).forEach { preset ->
+                        if (qty >= preset) {
+                            SuggestionChip(
+                                onClick = { selectedQty = preset },
+                                label = { Text("$preset", fontSize = 10.sp) },
+                                modifier = Modifier.height(26.dp)
+                            )
+                        }
+                    }
+                    SuggestionChip(
+                        onClick = { selectedQty = qty },
+                        label = { Text("Max", fontSize = 10.sp, fontWeight = FontWeight.Bold) },
+                        modifier = Modifier.height(26.dp)
+                    )
+                }
+
+                // Minus & Plus stepper
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedIconButton(
+                        onClick = { if (safeQty > 1) selectedQty = safeQty - 1 },
+                        enabled = safeQty > 1,
+                        modifier = Modifier.size(26.dp)
+                    ) {
+                        Text("-", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    }
+
+                    Text(
+                        text = "$safeQty",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 6.dp)
+                    )
+
+                    OutlinedIconButton(
+                        onClick = { if (safeQty < qty) selectedQty = safeQty + 1 },
+                        enabled = safeQty < qty,
+                        modifier = Modifier.size(26.dp)
+                    ) {
+                        Text("+", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            // Sell Button
+            Button(
+                onClick = { onSellItem(itemId, safeQty) },
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(vertical = 4.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32))
+            ) {
+                Text(text = "Sell $safeQty ($totalSellPrice 🪙)", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
 }

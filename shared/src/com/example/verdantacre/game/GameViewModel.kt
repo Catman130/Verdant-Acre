@@ -30,6 +30,7 @@ data class GameState(
     val isPlantPickerOpen: Boolean = false,
     val isBuildMenuOpen: Boolean = false,
     val isSiloDialogOpen: Boolean = false,
+    val isPrestigeDialogOpen: Boolean = false,
     val offlineWelcomeResult: OfflineSimulationResult? = null,
     val toastMessage: String? = null,
     val lastSavedTimestampMillis: Long = 0L
@@ -70,6 +71,7 @@ class GameViewModel : ViewModel() {
 
             // Calculate sprinkler coverage
             val wateredTiles = getWateredTiles(currentState.farmSquares)
+            val speedMultiplier = currentState.player.speedBonusMultiplier
 
             // Update tiles growth and produce
             val updatedSquares = currentState.farmSquares.map { square ->
@@ -79,14 +81,16 @@ class GameViewModel : ViewModel() {
                             is TileStructure.CropPlot -> {
                                 if (struct.crop != null && struct.growthProgressSec < struct.crop.growthTimeSeconds) {
                                     val isWatered = wateredTiles.contains(tile.squareIndex to (tile.x to tile.y))
-                                    val growthSpeed = if (isWatered) 2.0f else 1.0f
+                                    val baseSpeed = if (isWatered) 2.0f else 1.0f
+                                    val growthSpeed = baseSpeed * speedMultiplier
                                     val newProgress = (struct.growthProgressSec + growthSpeed).coerceAtMost(struct.crop.growthTimeSeconds.toFloat())
                                     struct.copy(growthProgressSec = newProgress, isWatered = isWatered)
                                 } else struct
                             }
                             is TileStructure.AnimalPen -> {
                                 if (struct.animal != null && struct.produceProgressSec < struct.animal.produceTimeSeconds) {
-                                    val newProgress = (struct.produceProgressSec + 1f).coerceAtMost(struct.animal.produceTimeSeconds.toFloat())
+                                    val produceSpeed = 1.0f * speedMultiplier
+                                    val newProgress = (struct.produceProgressSec + produceSpeed).coerceAtMost(struct.animal.produceTimeSeconds.toFloat())
                                     struct.copy(produceProgressSec = newProgress)
                                 } else struct
                             }
@@ -163,6 +167,14 @@ class GameViewModel : ViewModel() {
 
     fun closeSiloDialog() {
         _uiState.update { it.copy(isSiloDialogOpen = false) }
+    }
+
+    fun openPrestigeDialog() {
+        _uiState.update { it.copy(isPrestigeDialogOpen = true) }
+    }
+
+    fun closePrestigeDialog() {
+        _uiState.update { it.copy(isPrestigeDialogOpen = false) }
     }
 
     fun plantCrop(crop: Crop) {
@@ -448,21 +460,28 @@ class GameViewModel : ViewModel() {
         }
     }
 
-    fun sellSiloItem(itemId: String) {
+    fun sellSiloItem(itemId: String, quantityToSell: Int = 1) {
         val state = _uiState.value
-        val quantity = state.silo.storage[itemId] ?: return
-        if (quantity <= 0) return
+        val availableQuantity = state.silo.storage[itemId] ?: return
+        if (availableQuantity <= 0 || quantityToSell <= 0) return
+
+        val actualQuantity = quantityToSell.coerceAtMost(availableQuantity)
 
         val crop = CropCatalog.getCropById(itemId)
         val animal = AnimalCatalog.getAnimalById(itemId)
 
         val basePrice = crop?.baseSellPrice ?: animal?.baseSellPrice ?: 10
         val isSeasonalBonus = crop != null && state.seasonalBonusCrops.contains(crop.id)
-        val unitPrice = if (isSeasonalBonus) (basePrice * 2) else basePrice
-        val totalEarned = unitPrice.toLong() * quantity
+        val seasonalMultiplier = if (isSeasonalBonus) 2f else 1f
+        val sellMultiplier = if (crop != null) state.player.cropSellBonusMultiplier else 1.0f
+        val unitPrice = (basePrice * seasonalMultiplier * sellMultiplier).toLong().coerceAtLeast(1L)
+        val totalEarned = unitPrice * actualQuantity
 
-        val newSilo = state.silo.removeItem(itemId, quantity)
-        val newPlayer = state.player.addCoins(totalEarned)
+        val newSilo = state.silo.removeItem(itemId, actualQuantity)
+        var newPlayer = state.player.addCoins(totalEarned)
+        if (crop != null) {
+            newPlayer = newPlayer.incrementCropsSold(actualQuantity)
+        }
 
         val itemName = crop?.name ?: animal?.productName ?: "Item"
         val bonusText = if (isSeasonalBonus) " (2x Seasonal Bonus!)" else ""
@@ -471,7 +490,7 @@ class GameViewModel : ViewModel() {
             it.copy(
                 silo = newSilo,
                 player = newPlayer,
-                toastMessage = "Sold $quantity x $itemName for $totalEarned coins$bonusText"
+                toastMessage = "Sold $actualQuantity x $itemName for $totalEarned coins$bonusText"
             )
         }
     }
@@ -484,23 +503,53 @@ class GameViewModel : ViewModel() {
         }
 
         var totalCoins = 0L
+        var totalCropsSoldInTx = 0
         for ((itemId, qty) in state.silo.storage) {
             val crop = CropCatalog.getCropById(itemId)
             val animal = AnimalCatalog.getAnimalById(itemId)
             val basePrice = crop?.baseSellPrice ?: animal?.baseSellPrice ?: 10
             val isSeasonal = crop != null && state.seasonalBonusCrops.contains(crop.id)
-            val unitPrice = if (isSeasonal) basePrice * 2 else basePrice
-            totalCoins += unitPrice.toLong() * qty
+            val seasonalMultiplier = if (isSeasonal) 2f else 1f
+            val sellMultiplier = if (crop != null) state.player.cropSellBonusMultiplier else 1.0f
+            val unitPrice = (basePrice * seasonalMultiplier * sellMultiplier).toLong().coerceAtLeast(1L)
+            totalCoins += unitPrice * qty
+            if (crop != null) {
+                totalCropsSoldInTx += qty
+            }
         }
 
         val newSilo = state.silo.clearAll()
-        val newPlayer = state.player.addCoins(totalCoins)
+        var newPlayer = state.player.addCoins(totalCoins)
+        if (totalCropsSoldInTx > 0) {
+            newPlayer = newPlayer.incrementCropsSold(totalCropsSoldInTx)
+        }
 
         _uiState.update {
             it.copy(
                 silo = newSilo,
                 player = newPlayer,
                 toastMessage = "Sold all Silo inventory for $totalCoins coins!"
+            )
+        }
+    }
+
+    fun performTierLevelUp() {
+        val state = _uiState.value
+        val player = state.player
+        val reqs = PrestigeRequirements.forTier(player.tier)
+
+        if (!reqs.isMet(player, state.farmSquares.size)) {
+            showToast("Requirements not met for Tier ${player.tier + 1}!")
+            return
+        }
+
+        val newPlayer = player.levelUpTier(reqs.requiredGold)
+
+        _uiState.update {
+            it.copy(
+                player = newPlayer,
+                isPrestigeDialogOpen = false,
+                toastMessage = "🎉 Level Up! Reached Tier ${newPlayer.tier}! Max player level is now ${newPlayer.maxLevelForTier}!"
             )
         }
     }
@@ -517,7 +566,8 @@ class GameViewModel : ViewModel() {
             initialSeasonTimerSec = state.seasonTimerSeconds,
             initialBonusCrops = state.seasonalBonusCrops,
             initialSilo = state.silo,
-            elapsedSeconds = elapsedSec
+            elapsedSeconds = elapsedSec,
+            speedBonusMultiplier = state.player.speedBonusMultiplier
         )
 
         _uiState.update {

@@ -23,7 +23,8 @@ object OfflineProgressManager {
         initialSeasonTimerSec: Int,
         initialBonusCrops: Set<String>,
         initialSilo: Silo,
-        elapsedSeconds: Int
+        elapsedSeconds: Int,
+        speedBonusMultiplier: Float = 1.0f
     ): OfflineSimulationResult {
         if (elapsedSeconds <= 0) {
             return OfflineSimulationResult(
@@ -101,7 +102,8 @@ object OfflineProgressManager {
                             is TileStructure.CropPlot -> {
                                 if (struct.crop != null) {
                                     val isWatered = wateredMap.contains(tile.squareIndex to (tile.x to tile.y))
-                                    val growthSpeed = if (isWatered) 2.0f else 1.0f
+                                    val baseSpeed = if (isWatered) 2.0f else 1.0f
+                                    val growthSpeed = baseSpeed * speedBonusMultiplier
                                     val newProgress = struct.growthProgressSec + (step * growthSpeed)
                                     struct.copy(
                                         growthProgressSec = newProgress.coerceAtMost(struct.crop.growthTimeSeconds.toFloat()),
@@ -111,7 +113,8 @@ object OfflineProgressManager {
                             }
                             is TileStructure.AnimalPen -> {
                                 if (struct.animal != null) {
-                                    val newProgress = struct.produceProgressSec + step
+                                    val produceSpeed = 1.0f * speedBonusMultiplier
+                                    val newProgress = struct.produceProgressSec + (step * produceSpeed)
                                     struct.copy(
                                         produceProgressSec = newProgress.coerceAtMost(struct.animal.produceTimeSeconds.toFloat())
                                     )

@@ -86,4 +86,90 @@ class FarmingGameTest {
         assertEquals(600, result.elapsedSeconds)
         assertEquals(2, result.seasonsPassed)
     }
+
+    @Test
+    fun testPlayerLevelCappingAtTierMaxLevel() {
+        // Tier 0 max level is 10
+        var player = Player(coins = 500, xp = 0, level = 0, tier = 0)
+        assertEquals(10, player.maxLevelForTier)
+
+        // Add massive XP
+        player = player.addXp(100_000)
+        assertEquals(10, player.level, "Player level should be capped at Tier 0 max level (10)")
+    }
+
+    @Test
+    fun testPrestigeRequirementsAndTierLevelUp() {
+        val reqsTier0 = PrestigeRequirements.forTier(0)
+        assertEquals(2500L, reqsTier0.requiredGold)
+        assertEquals(50, reqsTier0.requiredCropsSold)
+        assertEquals(2, reqsTier0.requiredFarmSquares)
+        assertEquals(10, reqsTier0.requiredPlayerLevel)
+
+        var player = Player(coins = 1000, xp = 0, level = 10, tier = 0, totalCropsSold = 30)
+        assertTrue(!reqsTier0.isMet(player, farmSquareCount = 1), "Should not meet requirements with insufficient gold, crops sold, & farm size")
+
+        // Fulfill all requirements
+        player = player.copy(coins = 3000, totalCropsSold = 60)
+        assertTrue(reqsTier0.isMet(player, farmSquareCount = 2), "Should meet requirements for Tier 1")
+
+        // Perform Tier Level Up
+        val upgradedPlayer = player.levelUpTier(reqsTier0.requiredGold)
+        assertEquals(1, upgradedPlayer.tier)
+        assertEquals(500L, upgradedPlayer.coins)
+        assertEquals(20, upgradedPlayer.maxLevelForTier)
+    }
+
+    @Test
+    fun testTierBonusMultipliers() {
+        val tier0Player = Player(tier = 0)
+        assertEquals(1.0f, tier0Player.cropSellBonusMultiplier)
+        assertEquals(1.0f, tier0Player.speedBonusMultiplier)
+
+        val tier1Player = Player(tier = 1)
+        assertEquals(1.2f, tier1Player.cropSellBonusMultiplier)
+        assertEquals(1.15f, tier1Player.speedBonusMultiplier)
+
+        val tier2Player = Player(tier = 2)
+        assertEquals(1.4f, tier2Player.cropSellBonusMultiplier)
+        assertEquals(1.3f, tier2Player.speedBonusMultiplier)
+    }
+
+    @Test
+    fun testPartialSiloSelling() {
+        var silo = Silo(maxCapacity = 50)
+        silo = silo.addItem("wheat", 20)
+        assertEquals(20, silo.storage["wheat"])
+
+        // Remove partial 5 items
+        silo = silo.removeItem("wheat", 5)
+        assertEquals(15, silo.storage["wheat"])
+
+        // Remove remaining 15 items
+        silo = silo.removeItem("wheat", 15)
+        assertEquals(null, silo.storage["wheat"])
+    }
+
+    @Test
+    fun testBonusPriceCalculations() {
+        val wheat = CropCatalog.getCropById("wheat")!!
+        assertEquals(12, wheat.baseSellPrice)
+
+        // Tier 0, Base price: 12
+        val tier0Player = Player(tier = 0)
+        val priceTier0 = (wheat.baseSellPrice * 1.0f * tier0Player.cropSellBonusMultiplier).toLong()
+        assertEquals(12L, priceTier0)
+        assertEquals(0L, priceTier0 - wheat.baseSellPrice)
+
+        // Tier 1 (+20%), Base price: 12 -> 12 * 1.2 = 14
+        val tier1Player = Player(tier = 1)
+        val priceTier1 = (wheat.baseSellPrice * 1.0f * tier1Player.cropSellBonusMultiplier).toLong()
+        assertEquals(14L, priceTier1)
+        assertEquals(2L, priceTier1 - wheat.baseSellPrice)
+
+        // Tier 1 (+20%), 2x Seasonal Bonus -> 12 * 2 * 1.2 = 28
+        val priceSeasonalTier1 = (wheat.baseSellPrice * 2.0f * tier1Player.cropSellBonusMultiplier).toLong()
+        assertEquals(28L, priceSeasonalTier1)
+        assertEquals(16L, priceSeasonalTier1 - wheat.baseSellPrice)
+    }
 }

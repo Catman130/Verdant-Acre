@@ -35,7 +35,8 @@ fun FarmScreen(viewModel: GameViewModel) {
                 seasonTimerSec = state.seasonTimerSeconds,
                 seasonalBonusCrops = state.seasonalBonusCrops,
                 silo = state.silo,
-                onOpenSilo = { viewModel.openSiloDialog() }
+                onOpenSilo = { viewModel.openSiloDialog() },
+                onOpenPrestige = { viewModel.openPrestigeDialog() }
             )
         },
         bottomBar = {
@@ -94,7 +95,7 @@ fun FarmScreen(viewModel: GameViewModel) {
     // Modal Bottom Sheets & Dialogs
     if (state.isPlantPickerOpen) {
         CropPickerBottomSheet(
-            playerLevel = state.player.level,
+            player = state.player,
             seasonalBonusCrops = state.seasonalBonusCrops,
             onDismiss = { viewModel.closePlantPicker() },
             onCropSelected = { crop -> viewModel.plantCrop(crop) }
@@ -125,9 +126,18 @@ fun FarmScreen(viewModel: GameViewModel) {
             silo = state.silo,
             seasonalBonusCrops = state.seasonalBonusCrops,
             onDismiss = { viewModel.closeSiloDialog() },
-            onSellItem = { itemId -> viewModel.sellSiloItem(itemId) },
+            onSellItem = { itemId, qty -> viewModel.sellSiloItem(itemId, qty) },
             onSellAll = { viewModel.sellAllSilo() },
             onUpgradeSilo = { viewModel.upgradeSilo() }
+        )
+    }
+
+    if (state.isPrestigeDialogOpen) {
+        PrestigeDialog(
+            player = state.player,
+            farmSquareCount = state.farmSquares.size,
+            onDismiss = { viewModel.closePrestigeDialog() },
+            onLevelUpTier = { viewModel.performTierLevelUp() }
         )
     }
 
@@ -146,7 +156,8 @@ private fun FarmTopBar(
     seasonTimerSec: Int,
     seasonalBonusCrops: Set<String>,
     silo: Silo,
-    onOpenSilo: () -> Unit
+    onOpenSilo: () -> Unit,
+    onOpenPrestige: () -> Unit
 ) {
     val mins = seasonTimerSec / 60
     val secs = seasonTimerSec % 60
@@ -162,7 +173,7 @@ private fun FarmTopBar(
                 .fillMaxWidth()
                 .padding(12.dp)
         ) {
-            // Row 1: Player Stats & Silo
+            // Row 1: Player Stats, Prestige & Silo
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -199,13 +210,33 @@ private fun FarmTopBar(
                     }
                 }
 
-                // Silo Button
-                Button(
-                    onClick = onOpenSilo,
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF388E3C)),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Text(text = "🌾 Silo: ${silo.totalItems}/${silo.maxCapacity}", fontSize = 12.sp)
+                    // Prestige Tier Badge
+                    Surface(
+                        color = Color(0xFFF57F17),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.clickable(onClick = onOpenPrestige)
+                    ) {
+                        Text(
+                            text = "🏆 Tier ${player.tier}",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+
+                    // Silo Button
+                    Button(
+                        onClick = onOpenSilo,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF388E3C)),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text(text = "🌾 Silo: ${silo.totalItems}/${silo.maxCapacity}", fontSize = 12.sp)
+                    }
                 }
             }
 
