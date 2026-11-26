@@ -172,4 +172,28 @@ class FarmingGameTest {
         assertEquals(28L, priceSeasonalTier1)
         assertEquals(16L, priceSeasonalTier1 - wheat.baseSellPrice)
     }
+
+    @Test
+    fun testBatchPlantAllAndHarvestAll() {
+        val square = FarmGridConfig.createDefaultSquare(SquareDirection.CENTER)
+
+        // Count empty crop plots in default square
+        val emptyPlots = square.tiles.flatten().count { it.structure is TileStructure.CropPlot && (it.structure as TileStructure.CropPlot).crop == null }
+        assertTrue(emptyPlots > 0, "Default square should have empty crop plots")
+
+        // Plant wheat in all empty plots
+        val wheat = CropCatalog.getCropById("wheat")!!
+        val updatedTiles = square.tiles.map { row ->
+            row.map { tile ->
+                if (tile.structure is TileStructure.CropPlot && (tile.structure as TileStructure.CropPlot).crop == null) {
+                    tile.copy(structure = TileStructure.CropPlot(crop = wheat, growthProgressSec = wheat.growthTimeSeconds.toFloat()))
+                } else tile
+            }
+        }
+        val plantedSquare = square.copy(tiles = updatedTiles)
+
+        // Count ready crops
+        val readyCrops = plantedSquare.tiles.flatten().count { (it.structure as? TileStructure.CropPlot)?.isReadyForHarvest == true }
+        assertEquals(emptyPlots, readyCrops, "All planted crop plots should be ready for harvest")
+    }
 }

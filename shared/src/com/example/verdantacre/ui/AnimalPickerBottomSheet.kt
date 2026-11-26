@@ -1,7 +1,6 @@
 package com.example.verdantacre.ui
 
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -23,8 +22,10 @@ import com.example.verdantacre.model.AnimalCatalog
 @Composable
 fun AnimalPickerBottomSheet(
     playerLevel: Int,
+    emptyPensCount: Int,
     onDismiss: () -> Unit,
-    onAnimalSelected: (Animal) -> Unit
+    onAnimalSelected: (Animal) -> Unit,
+    onAddAllAnimals: (Animal) -> Unit
 ) {
     var selectedTierFilter by remember { mutableStateOf<Int?>(null) }
 
@@ -36,21 +37,44 @@ fun AnimalPickerBottomSheet(
         }
     }
 
+    @Suppress("DEPRECATION")
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        sheetState = sheetState
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 8.dp)
         ) {
-            Text(
-                text = "🛖 Select Animal for Pen",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(bottom = 12.dp)
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "🛖 Add Animals",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+
+                Surface(
+                    color = Color(0xFF6D4C41),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text(
+                        text = "$emptyPensCount Empty Pens",
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
 
             // Filter Chips
             Row(
@@ -92,7 +116,7 @@ fun AnimalPickerBottomSheet(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 420.dp)
+                    .heightIn(max = 440.dp)
                     .padding(bottom = 16.dp)
             ) {
                 items(filteredAnimals, key = { it.id }) { animal ->
@@ -106,8 +130,7 @@ fun AnimalPickerBottomSheet(
                                 width = 1.dp,
                                 color = MaterialTheme.colorScheme.outlineVariant,
                                 shape = RoundedCornerShape(12.dp)
-                            )
-                            .clickable(enabled = isUnlocked) { onAnimalSelected(animal) },
+                            ),
                         colors = CardDefaults.cardColors(
                             containerColor = if (isUnlocked) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
                         )
@@ -149,6 +172,34 @@ fun AnimalPickerBottomSheet(
                                             fontWeight = FontWeight.Bold,
                                             color = Color(0xFF2E7D32)
                                         )
+                                    }
+
+                                    Spacer(modifier = Modifier.height(8.dp))
+
+                                    // Action Buttons: Add 1 & Add All
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Button(
+                                            onClick = { onAnimalSelected(animal) },
+                                            enabled = emptyPensCount > 0,
+                                            modifier = Modifier.weight(1f),
+                                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF6D4C41))
+                                        ) {
+                                            Text("Add 1", fontSize = 10.sp)
+                                        }
+
+                                        Button(
+                                            onClick = { onAddAllAnimals(animal) },
+                                            enabled = emptyPensCount > 0,
+                                            modifier = Modifier.weight(1f),
+                                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4E342E))
+                                        ) {
+                                            Text("Add All", fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                        }
                                     }
                                 } else {
                                     Badge(

@@ -24,11 +24,13 @@ import com.example.verdantacre.model.Player
 @Composable
 fun CropPickerBottomSheet(
     player: Player,
+    emptyPlotsCount: Int,
     seasonalBonusCrops: Set<String>,
     onDismiss: () -> Unit,
-    onCropSelected: (Crop) -> Unit
+    onCropSelected: (Crop) -> Unit,
+    onPlantAllCrops: (Crop) -> Unit
 ) {
-    var selectedTierFilter by remember { mutableStateOf<Int?>(null) } // null = All
+    var selectedTierFilter by remember { mutableStateOf<Int?>(null) }
 
     val filteredCrops = remember(selectedTierFilter) {
         if (selectedTierFilter == null) {
@@ -38,21 +40,44 @@ fun CropPickerBottomSheet(
         }
     }
 
+    @Suppress("DEPRECATION")
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        sheetState = sheetState
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 8.dp)
         ) {
-            Text(
-                text = "🌱 Select Crop to Plant",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(bottom = 8.dp)
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "🌱 Plant Crops",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+
+                Surface(
+                    color = Color(0xFF2E7D32),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text(
+                        text = "$emptyPlotsCount Empty Plots",
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
 
             // Active Crop Bonuses Summary Banner
             Surface(
@@ -119,7 +144,7 @@ fun CropPickerBottomSheet(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 420.dp)
+                    .heightIn(max = 440.dp)
                     .padding(bottom = 16.dp)
             ) {
                 items(filteredCrops, key = { it.id }) { crop ->
@@ -129,13 +154,11 @@ fun CropPickerBottomSheet(
                     CropCard(
                         crop = crop,
                         player = player,
+                        emptyPlotsCount = emptyPlotsCount,
                         isUnlocked = isUnlocked,
                         isSeasonalBonus = isSeasonalBonus,
-                        onSelect = {
-                            if (isUnlocked) {
-                                onCropSelected(crop)
-                            }
-                        }
+                        onPlantOne = { onCropSelected(crop) },
+                        onPlantAll = { onPlantAllCrops(crop) }
                     )
                 }
             }
@@ -147,9 +170,11 @@ fun CropPickerBottomSheet(
 private fun CropCard(
     crop: Crop,
     player: Player,
+    emptyPlotsCount: Int,
     isUnlocked: Boolean,
     isSeasonalBonus: Boolean,
-    onSelect: () -> Unit
+    onPlantOne: () -> Unit,
+    onPlantAll: () -> Unit
 ) {
     val seasonalMultiplier = if (isSeasonalBonus) 2.0f else 1.0f
     val tierMultiplier = player.cropSellBonusMultiplier
@@ -162,7 +187,7 @@ private fun CropCard(
     val bgColor = if (!isUnlocked) {
         MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
     } else if (isSeasonalBonus) {
-        Color(0xFFFFF8E1) // Golden background for seasonal bonus
+        Color(0xFFFFF8E1)
     } else {
         MaterialTheme.colorScheme.surface
     }
@@ -181,8 +206,7 @@ private fun CropCard(
                 width = if (isSeasonalBonus && isUnlocked) 2.dp else 1.dp,
                 color = borderColor,
                 shape = RoundedCornerShape(12.dp)
-            )
-            .clickable(enabled = isUnlocked, onClick = onSelect),
+            ),
         colors = CardDefaults.cardColors(containerColor = bgColor)
     ) {
         Box(modifier = Modifier.padding(10.dp)) {
@@ -207,7 +231,6 @@ private fun CropCard(
                 Spacer(modifier = Modifier.height(6.dp))
 
                 if (isUnlocked) {
-                    // Growth Time (adjusted for speed bonus)
                     Row(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         modifier = Modifier.fillMaxWidth()
@@ -228,7 +251,6 @@ private fun CropCard(
 
                     Spacer(modifier = Modifier.height(2.dp))
 
-                    // Base & Bonus Price Breakdown
                     Row(
                         horizontalArrangement = Arrangement.Center,
                         modifier = Modifier.fillMaxWidth()
@@ -246,6 +268,34 @@ private fun CropCard(
                                 fontWeight = FontWeight.Bold,
                                 color = Color(0xFFE65100)
                             )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    // Action Buttons: Plant 1 & Plant All
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Button(
+                            onClick = onPlantOne,
+                            enabled = emptyPlotsCount > 0,
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32))
+                        ) {
+                            Text("Plant 1", fontSize = 10.sp)
+                        }
+
+                        Button(
+                            onClick = onPlantAll,
+                            enabled = emptyPlotsCount > 0,
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1B5E20))
+                        ) {
+                            Text("Plant All", fontSize = 10.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 } else {

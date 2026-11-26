@@ -41,10 +41,12 @@ fun FarmScreen(viewModel: GameViewModel) {
         },
         bottomBar = {
             FarmBottomActionBar(
-                selectedTile = state.selectedTile,
+                emptyCropPlotsCount = viewModel.getEmptyCropPlotsCount(),
+                emptyAnimalPensCount = viewModel.getEmptyAnimalPensCount(),
+                readyHarvestCount = viewModel.getReadyHarvestItemsCount(),
                 onPlantClick = { viewModel.openPlantPicker() },
                 onAddAnimalClick = { isAnimalPickerOpen = true },
-                onHarvestClick = { tile -> viewModel.harvestTile(tile) },
+                onHarvestAllClick = { viewModel.harvestAllReady() },
                 onBuildClick = { viewModel.openBuildMenu() },
                 onExpandClick = { viewModel.expandFarmSquare() }
             )
@@ -68,7 +70,7 @@ fun FarmScreen(viewModel: GameViewModel) {
                         farmSquare = farmSquare,
                         selectedTile = state.selectedTile,
                         seasonalBonusCrops = state.seasonalBonusCrops,
-                        onTileClick = { tile -> viewModel.selectTile(tile) }
+                        onTileClick = { tile -> viewModel.onTileClick(tile) }
                     )
                 }
             }
@@ -96,20 +98,21 @@ fun FarmScreen(viewModel: GameViewModel) {
     if (state.isPlantPickerOpen) {
         CropPickerBottomSheet(
             player = state.player,
+            emptyPlotsCount = viewModel.getEmptyCropPlotsCount(),
             seasonalBonusCrops = state.seasonalBonusCrops,
             onDismiss = { viewModel.closePlantPicker() },
-            onCropSelected = { crop -> viewModel.plantCrop(crop) }
+            onCropSelected = { crop -> viewModel.plantCrop(crop) },
+            onPlantAllCrops = { crop -> viewModel.plantAllCrops(crop) }
         )
     }
 
     if (isAnimalPickerOpen) {
         AnimalPickerBottomSheet(
             playerLevel = state.player.level,
+            emptyPensCount = viewModel.getEmptyAnimalPensCount(),
             onDismiss = { isAnimalPickerOpen = false },
-            onAnimalSelected = { animal ->
-                viewModel.assignAnimal(animal)
-                isAnimalPickerOpen = false
-            }
+            onAnimalSelected = { animal -> viewModel.assignAnimal(animal) },
+            onAddAllAnimals = { animal -> viewModel.assignAllAnimals(animal) }
         )
     }
 
@@ -462,10 +465,12 @@ private fun FarmTileCell(
 
 @Composable
 private fun FarmBottomActionBar(
-    selectedTile: FarmTile?,
+    emptyCropPlotsCount: Int,
+    emptyAnimalPensCount: Int,
+    readyHarvestCount: Int,
     onPlantClick: () -> Unit,
     onAddAnimalClick: () -> Unit,
-    onHarvestClick: (FarmTile) -> Unit,
+    onHarvestAllClick: () -> Unit,
     onBuildClick: () -> Unit,
     onExpandClick: () -> Unit
 ) {
@@ -476,63 +481,61 @@ private fun FarmBottomActionBar(
     ) {
         Row(
             modifier = Modifier
-                .padding(12.dp)
+                .padding(vertical = 10.dp, horizontal = 8.dp)
                 .fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
         ) {
+            // 1. Crops Button
+            Button(
+                onClick = onPlantClick,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32))
+            ) {
+                Text("🌱 Crops ($emptyCropPlotsCount free)", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            }
+
+            // 2. Animals Button
+            Button(
+                onClick = onAddAnimalClick,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF6D4C41))
+            ) {
+                Text("🛖 Animals ($emptyAnimalPensCount free)", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            }
+
+            // 3. Harvest All Button
+            Button(
+                onClick = onHarvestAllClick,
+                enabled = readyHarvestCount > 0,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (readyHarvestCount > 0) Color(0xFFFF8F00) else Color.Gray
+                )
+            ) {
+                Text(
+                    text = if (readyHarvestCount > 0) "✨ Harvest All ($readyHarvestCount)" else "✨ Harvest",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            // 4. Build Menu Button
             Button(
                 onClick = onBuildClick,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF455A64))
             ) {
-                Text("🔨 Build Menu")
+                Text("🔨 Build", fontSize = 11.sp)
             }
 
-            if (selectedTile != null) {
-                when (val struct = selectedTile.structure) {
-                    is TileStructure.CropPlot -> {
-                        if (struct.crop == null) {
-                            Button(
-                                onClick = onPlantClick,
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32))
-                            ) {
-                                Text("🌱 Plant Crop")
-                            }
-                        } else if (struct.growthProgressSec >= struct.crop.growthTimeSeconds) {
-                            Button(
-                                onClick = { onHarvestClick(selectedTile) },
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF8F00))
-                            ) {
-                                Text("✨ Harvest Crop")
-                            }
-                        }
-                    }
-                    is TileStructure.AnimalPen -> {
-                        if (struct.animal == null) {
-                            Button(
-                                onClick = onAddAnimalClick,
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF6D4C41))
-                            ) {
-                                Text("🛖 Add Animal")
-                            }
-                        } else if (struct.produceProgressSec >= struct.animal.produceTimeSeconds) {
-                            Button(
-                                onClick = { onHarvestClick(selectedTile) },
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF8F00))
-                            ) {
-                                Text("✨ Harvest Product")
-                            }
-                        }
-                    }
-                    else -> {}
-                }
-            }
-
+            // 5. Expand Farm Button
             Button(
                 onClick = onExpandClick,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1565C0))
             ) {
-                Text("🚜 Expand Farm")
+                Text("🚜 Expand", fontSize = 11.sp)
             }
         }
     }
