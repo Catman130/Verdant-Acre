@@ -16,7 +16,8 @@ enum class BuildingType(val displayName: String, val cost: Long, val icon: Strin
     ANIMAL_PEN("Animal Pen", 150, "🛖", "Houses animals to produce animal goods"),
     SPRINKLER("Sprinkler", 300, "🚰", "Waters crops in 3x3 tiles, doubling growth rate"),
     SILO("Silo Upgrade", 400, "🌾", "Increases Silo storage capacity by +50"),
-    FARM_EXPANSION("Expand 5x5 Grid", 500, "🚜", "Unlocks a new 5x5 farm square plot")
+    FARM_EXPANSION("Expand 5x5 Grid", 500, "🚜", "Unlocks a new 5x5 farm square plot"),
+    DEMOLISH("Demolish Structure", 0, "🧹", "Remove building or plot for a 50% coin refund")
 }
 
 data class GameState(
@@ -31,6 +32,11 @@ data class GameState(
     val isBuildMenuOpen: Boolean = false,
     val isSiloDialogOpen: Boolean = false,
     val isPrestigeDialogOpen: Boolean = false,
+    val isBackupDialogOpen: Boolean = false,
+    val isLocalResetConfirmOpen: Boolean = false,
+    val backupPayloadCode: String = "",
+    val activePlacement: PlacementSelection? = null,
+    val demolishTargetTile: FarmTile? = null,
     val offlineWelcomeResult: OfflineSimulationResult? = null,
     val toastMessage: String? = null,
     val lastSavedTimestampMillis: Long = 0L
@@ -146,6 +152,12 @@ class GameViewModel : ViewModel() {
     }
 
     fun onTileClick(tile: FarmTile) {
+        val state = _uiState.value
+        if (state.activePlacement != null) {
+            placeItemOnTile(tile)
+            return
+        }
+
         when (val struct = tile.structure) {
             is TileStructure.CropPlot -> {
                 if (struct.isReadyForHarvest) {
@@ -162,6 +174,181 @@ class GameViewModel : ViewModel() {
             else -> {}
         }
         selectTile(tile)
+    }
+
+    fun enterPlacementMode(selection: PlacementSelection) {
+        _uiState.update {
+            it.copy(
+                activePlacement = selection,
+                isPlantPickerOpen = false,
+                isBuildMenuOpen = false,
+                toastMessage = when (selection) {
+                    is PlacementSelection.PlantCrop -> "Targeting: Plant ${selection.crop.name}. Tap an empty plot!"
+                    is PlacementSelection.AddAnimal -> "Targeting: Add ${selection.animal.name}. Tap an empty pen!"
+                    is PlacementSelection.Build -> "Targeting: Build ${selection.buildingType.displayName}. Tap a tile!"
+                    is PlacementSelection.Demolish -> "Targeting: Demolish. Tap a tile for 50% refund!"
+                }
+            )
+        }
+    }
+
+    fun cancelPlacementMode() {
+        _uiState.update { it.copy(activePlacement = null) }
+    }
+
+    fun placeItemOnTile(target: FarmTile) {
+        val state = _uiState.value
+        val placement = state.activePlacement ?: return
+
+        when (placement) {
+            is PlacementSelection.PlantCrop -> {
+                when (val struct = target.structure) {
+                    is TileStructure.Empty -> {
+                        showToast("Build a Crop Plot first from the Build Menu!")
+                        return
+                    }
+                    is TileStructure.CropPlot -> {
+                        if (struct.crop != null) {
+                            showToast("Plot already has a crop!")
+                            return
+                        }
+                    }
+                    else -> {
+                        showToast("Can only plant crops on an empty Crop Plot!")
+                        return
+                    }
+                }
+                plantCropOnSpecificTile(target, placement.crop)
+            }
+            is PlacementSelection.AddAnimal -> {
+                when (val struct = target.structure) {
+                    is TileStructure.Empty -> {
+                        showToast("Build an Animal Pen first from the Build Menu!")
+                        return
+                    }
+                    is TileStructure.AnimalPen -> {
+                        if (struct.animal != null) {
+                            showToast("Pen already has an animal!")
+                            return
+                        }
+                    }
+                    else -> {
+                        showToast("Can only add animals to an empty Animal Pen!")
+                        return
+                    }
+                }
+                assignAnimalToSpecificTile(target, placement.animal)
+            }
+            is PlacementSelection.Build -> {
+                if (placement.buildingType == BuildingType.DEMOLISH) {
+                    openDemolishConfirm(target)
+                } else {
+                    buildStructureOnSpecificTile(target, placement.buildingType)
+                }
+            }
+            is PlacementSelection.Demolish -> {
+                openDemolishConfirm(target)
+            }
+        }
+    }
+
+    private fun plantCropOnSpecificTile(target: FarmTile, crop: Crop) {
+        val state = _uiState.value
+        if (state.player.level < crop.unlockLevel) {
+            showToast("Requires Level ${crop.unlockLevel}!")
+            return
+        }
+
+        val updatedSquares = state.farmSquares.map { square ->
+            if (square.direction.index == target.squareIndex) {
+                val updatedTiles = square.tiles.map { row ->
+                    row.map { tile ->
+                        if (tile.x == target.x && tile.y == target.y) {
+                            tile.copy(structure = TileStructure.CropPlot(crop = crop, growthProgressSec = 0f))
+                        } else tile
+                    }
+                }
+                square.copy(tiles = updatedTiles)
+            } else square
+        }
+
+        _uiState.update { st ->
+            st.copy(
+                farmSquares = updatedSquares,
+                toastMessage = "Planted ${crop.name}!"
+            )
+        }
+    }
+
+    private fun assignAnimalToSpecificTile(target: FarmTile, animal: Animal) {
+        val state = _uiState.value
+        if (state.player.level < animal.unlockLevel) {
+            showToast("Requires Level ${animal.unlockLevel}!")
+            return
+        }
+
+        val updatedSquares = state.farmSquares.map { square ->
+            if (square.direction.index == target.squareIndex) {
+                val updatedTiles = square.tiles.map { row ->
+                    row.map { tile ->
+                        if (tile.x == target.x && tile.y == target.y) {
+                            tile.copy(structure = TileStructure.AnimalPen(animal = animal, produceProgressSec = 0f))
+                        } else tile
+                    }
+                }
+                square.copy(tiles = updatedTiles)
+            } else square
+        }
+
+        _uiState.update { st ->
+            st.copy(
+                farmSquares = updatedSquares,
+                toastMessage = "Added ${animal.name} to pen!"
+            )
+        }
+    }
+
+    private fun buildStructureOnSpecificTile(target: FarmTile, buildingType: BuildingType) {
+        val state = _uiState.value
+        if (target.structure !is TileStructure.Empty) {
+            showToast("Tile is not empty!")
+            return
+        }
+
+        if (!state.player.canAfford(buildingType.cost)) {
+            showToast("Not enough coins! Cost: ${buildingType.cost}")
+            return
+        }
+
+        val newStructure: TileStructure = when (buildingType) {
+            BuildingType.CROP_PLOT -> TileStructure.CropPlot()
+            BuildingType.ANIMAL_PEN -> TileStructure.AnimalPen()
+            BuildingType.SPRINKLER -> TileStructure.Sprinkler()
+            BuildingType.SILO -> TileStructure.SiloBuilding
+            BuildingType.FARM_EXPANSION, BuildingType.DEMOLISH -> TileStructure.Empty
+        }
+
+        val newPlayer = state.player.spendCoins(buildingType.cost)
+        val updatedSquares = state.farmSquares.map { square ->
+            if (square.direction.index == target.squareIndex) {
+                val newTiles = square.tiles.map { row ->
+                    row.map { t ->
+                        if (t.x == target.x && t.y == target.y) {
+                            t.copy(structure = newStructure)
+                        } else t
+                    }
+                }
+                square.copy(tiles = newTiles)
+            } else square
+        }
+
+        _uiState.update {
+            it.copy(
+                player = newPlayer,
+                farmSquares = updatedSquares,
+                toastMessage = "Built ${buildingType.displayName}!"
+            )
+        }
     }
 
     fun getEmptyCropPlotsCount(): Int {
@@ -539,9 +726,128 @@ class GameViewModel : ViewModel() {
         }
     }
 
+    fun openDemolishConfirm(tile: FarmTile) {
+        if (tile.structure is TileStructure.Empty) {
+            showToast("Tile is already empty!")
+            return
+        }
+        _uiState.update { it.copy(demolishTargetTile = tile) }
+    }
+
+    fun dismissDemolishConfirm() {
+        _uiState.update { it.copy(demolishTargetTile = null) }
+    }
+
+    fun confirmDemolish() {
+        val state = _uiState.value
+        val target = state.demolishTargetTile ?: return
+        val refundAmount = FarmGridConfig.getDemolishRefund(target.structure)
+
+        val newPlayer = state.player.addCoins(refundAmount)
+        val updatedSquares = state.farmSquares.map { square ->
+            if (square.direction.index == target.squareIndex) {
+                val updatedTiles = square.tiles.map { row ->
+                    row.map { tile ->
+                        if (tile.x == target.x && tile.y == target.y) {
+                            tile.copy(structure = TileStructure.Empty)
+                        } else tile
+                    }
+                }
+                square.copy(tiles = updatedTiles)
+            } else square
+        }
+
+        _uiState.update {
+            it.copy(
+                player = newPlayer,
+                farmSquares = updatedSquares,
+                demolishTargetTile = null,
+                activePlacement = null,
+                toastMessage = "Demolished structure! Refunded $refundAmount coins (50%)."
+            )
+        }
+    }
+
+    fun openBackupDialog() {
+        _uiState.update { it.copy(isBackupDialogOpen = true) }
+    }
+
+    fun closeBackupDialog() {
+        _uiState.update { it.copy(isBackupDialogOpen = false) }
+    }
+
+    fun exportFarmBackupToFile() {
+        val state = _uiState.value
+        val payload = LocalSaveBackupManager.exportSaveToFile(state)
+        _uiState.update {
+            it.copy(
+                backupPayloadCode = payload,
+                toastMessage = "Farm progress saved to local backup file!"
+            )
+        }
+    }
+
+    fun importFarmBackupFromFile() {
+        val result = LocalSaveBackupManager.importSaveFromFile()
+        if (result.isFailure) {
+            val err = result.exceptionOrNull()?.message ?: "Failed to import backup file!"
+            showToast(err)
+            return
+        }
+        val restoredState = result.getOrThrow()
+        _uiState.update {
+            restoredState.copy(
+                isBackupDialogOpen = false,
+                toastMessage = "Farm progress restored from local backup file!"
+            )
+        }
+    }
+
+    fun importFarmBackupFromPayload(payloadText: String) {
+        val result = LocalSaveBackupManager.importSaveFromPayload(payloadText)
+        if (result.isFailure) {
+            val err = result.exceptionOrNull()?.message ?: "Invalid backup code payload!"
+            showToast(err)
+            return
+        }
+        val restoredState = result.getOrThrow()
+        _uiState.update {
+            restoredState.copy(
+                isBackupDialogOpen = false,
+                toastMessage = "Farm progress restored from backup code!"
+            )
+        }
+    }
+
+    fun openLocalResetConfirm() {
+        _uiState.update { it.copy(isLocalResetConfirmOpen = true) }
+    }
+
+    fun dismissLocalResetConfirm() {
+        _uiState.update { it.copy(isLocalResetConfirmOpen = false) }
+    }
+
+    fun confirmResetLocalFarm() {
+        val defaultState = LocalSaveBackupManager.createDefaultInitialState().copy(
+            isLocalResetConfirmOpen = false,
+            isBackupDialogOpen = false,
+            toastMessage = "Local farm has been reset to default start!"
+        )
+        _uiState.value = defaultState
+    }
+
     fun buildStructure(buildingType: BuildingType) {
         val state = _uiState.value
         val selected = state.selectedTile
+
+        if (buildingType == BuildingType.DEMOLISH) {
+            val target = selected ?: run {
+                enterPlacementMode(PlacementSelection.Demolish)
+                return
+            }
+            openDemolishConfirm(target)
+            return
+        }
 
         if (buildingType == BuildingType.FARM_EXPANSION) {
             expandFarmSquare()
@@ -554,7 +860,7 @@ class GameViewModel : ViewModel() {
         }
 
         if (selected == null) {
-            showToast("Select an empty tile to build on!")
+            enterPlacementMode(PlacementSelection.Build(buildingType))
             return
         }
 
@@ -573,7 +879,7 @@ class GameViewModel : ViewModel() {
             BuildingType.ANIMAL_PEN -> TileStructure.AnimalPen()
             BuildingType.SPRINKLER -> TileStructure.Sprinkler()
             BuildingType.SILO -> TileStructure.SiloBuilding
-            BuildingType.FARM_EXPANSION -> TileStructure.Empty
+            BuildingType.FARM_EXPANSION, BuildingType.DEMOLISH -> TileStructure.Empty
         }
 
         val newPlayer = state.player.spendCoins(buildingType.cost)

@@ -31,6 +31,7 @@ fun CropPickerBottomSheet(
     onPlantAllCrops: (Crop) -> Unit
 ) {
     var selectedTierFilter by remember { mutableStateOf<Int?>(null) }
+    var selectedCrop by remember { mutableStateOf<Crop?>(null) }
 
     val filteredCrops = remember(selectedTierFilter) {
         if (selectedTierFilter == null) {
@@ -39,6 +40,8 @@ fun CropPickerBottomSheet(
             CropCatalog.getCropsForTier(selectedTierFilter!!)
         }
     }
+
+    val activeCrop = selectedCrop ?: filteredCrops.firstOrNull { player.level >= it.unlockLevel }
 
     @Suppress("DEPRECATION")
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -63,16 +66,19 @@ fun CropPickerBottomSheet(
                     fontWeight = FontWeight.Bold
                 )
 
-                Surface(
-                    color = Color(0xFF2E7D32),
-                    shape = RoundedCornerShape(12.dp)
+                // Top Corner Actionable "Plant All" Button
+                Button(
+                    onClick = {
+                        activeCrop?.let { crop -> onPlantAllCrops(crop) }
+                    },
+                    enabled = emptyPlotsCount > 0 && activeCrop != null,
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1B5E20)),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                 ) {
                     Text(
-                        text = "$emptyPlotsCount Empty Plots",
-                        color = Color.White,
+                        text = if (activeCrop != null && emptyPlotsCount > 0) "🌱 Plant All ${activeCrop.name} ($emptyPlotsCount)" else "🌱 Plant All ($emptyPlotsCount)",
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        fontWeight = FontWeight.Bold
                     )
                 }
             }
@@ -150,15 +156,20 @@ fun CropPickerBottomSheet(
                 items(filteredCrops, key = { it.id }) { crop ->
                     val isUnlocked = player.level >= crop.unlockLevel
                     val isSeasonalBonus = seasonalBonusCrops.contains(crop.id)
+                    val isSelected = activeCrop?.id == crop.id
 
                     CropCard(
                         crop = crop,
                         player = player,
-                        emptyPlotsCount = emptyPlotsCount,
                         isUnlocked = isUnlocked,
+                        isSelected = isSelected,
                         isSeasonalBonus = isSeasonalBonus,
-                        onPlantOne = { onCropSelected(crop) },
-                        onPlantAll = { onPlantAllCrops(crop) }
+                        onSelect = {
+                            if (isUnlocked) {
+                                selectedCrop = crop
+                                onCropSelected(crop)
+                            }
+                        }
                     )
                 }
             }
@@ -170,11 +181,10 @@ fun CropPickerBottomSheet(
 private fun CropCard(
     crop: Crop,
     player: Player,
-    emptyPlotsCount: Int,
     isUnlocked: Boolean,
+    isSelected: Boolean,
     isSeasonalBonus: Boolean,
-    onPlantOne: () -> Unit,
-    onPlantAll: () -> Unit
+    onSelect: () -> Unit
 ) {
     val seasonalMultiplier = if (isSeasonalBonus) 2.0f else 1.0f
     val tierMultiplier = player.cropSellBonusMultiplier
@@ -192,7 +202,9 @@ private fun CropCard(
         MaterialTheme.colorScheme.surface
     }
 
-    val borderColor = if (isSeasonalBonus && isUnlocked) {
+    val borderColor = if (isSelected && isUnlocked) {
+        Color(0xFF2E7D32)
+    } else if (isSeasonalBonus && isUnlocked) {
         Color(0xFFFFB300)
     } else {
         MaterialTheme.colorScheme.outlineVariant
@@ -203,10 +215,11 @@ private fun CropCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .border(
-                width = if (isSeasonalBonus && isUnlocked) 2.dp else 1.dp,
+                width = if (isSelected && isUnlocked) 3.dp else if (isSeasonalBonus && isUnlocked) 2.dp else 1.dp,
                 color = borderColor,
                 shape = RoundedCornerShape(12.dp)
-            ),
+            )
+            .clickable(enabled = isUnlocked, onClick = onSelect),
         colors = CardDefaults.cardColors(containerColor = bgColor)
     ) {
         Box(modifier = Modifier.padding(10.dp)) {
@@ -268,34 +281,6 @@ private fun CropCard(
                                 fontWeight = FontWeight.Bold,
                                 color = Color(0xFFE65100)
                             )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    // Action Buttons: Plant 1 & Plant All
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Button(
-                            onClick = onPlantOne,
-                            enabled = emptyPlotsCount > 0,
-                            modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32))
-                        ) {
-                            Text("Plant 1", fontSize = 10.sp)
-                        }
-
-                        Button(
-                            onClick = onPlantAll,
-                            enabled = emptyPlotsCount > 0,
-                            modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1B5E20))
-                        ) {
-                            Text("Plant All", fontSize = 10.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 } else {

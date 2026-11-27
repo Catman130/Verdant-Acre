@@ -97,10 +97,14 @@ fun BuildMenuBottomSheet(
                                 onClick = { onBuildSelected(item) },
                                 enabled = canAfford,
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (canAfford) Color(0xFF2E7D32) else Color.Gray
+                                    containerColor = if (item == BuildingType.DEMOLISH) Color(0xFFC62828) else if (canAfford) Color(0xFF2E7D32) else Color.Gray
                                 )
                             ) {
-                                Text(text = "${item.cost} 🪙")
+                                Text(
+                                    text = if (item == BuildingType.DEMOLISH) "Demolish (50% Refund)" else "${item.cost} 🪙",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
                         }
                     }

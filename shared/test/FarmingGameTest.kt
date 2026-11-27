@@ -1,5 +1,7 @@
 package com.example.verdantacre
 
+import com.example.verdantacre.game.GameState
+import com.example.verdantacre.game.LocalSaveBackupManager
 import com.example.verdantacre.game.OfflineProgressManager
 import com.example.verdantacre.model.*
 import kotlin.test.Test
@@ -195,5 +197,199 @@ class FarmingGameTest {
         // Count ready crops
         val readyCrops = plantedSquare.tiles.flatten().count { (it.structure as? TileStructure.CropPlot)?.isReadyForHarvest == true }
         assertEquals(emptyPlots, readyCrops, "All planted crop plots should be ready for harvest")
+    }
+
+    @Test
+    fun testDemolitionRefunds() {
+        assertEquals(25L, FarmGridConfig.getDemolishRefund(TileStructure.CropPlot()))
+        assertEquals(75L, FarmGridConfig.getDemolishRefund(TileStructure.AnimalPen()))
+        assertEquals(150L, FarmGridConfig.getDemolishRefund(TileStructure.Sprinkler()))
+        assertEquals(200L, FarmGridConfig.getDemolishRefund(TileStructure.SiloBuilding))
+        assertEquals(0L, FarmGridConfig.getDemolishRefund(TileStructure.Empty))
+    }
+
+    @Test
+    fun testLocalSaveBackupExportAndImport() {
+        val originalState = GameState(
+            player = Player(coins = 3500, xp = 400, level = 5, tier = 1, totalCropsSold = 80),
+            season = Season.SUMMER,
+            silo = Silo(level = 2, maxCapacity = 100, storage = mapOf("wheat" to 30, "corn" to 12))
+        )
+
+        // Export backup payload
+        val payload = LocalSaveBackupManager.exportBackupPayload(originalState)
+        assertTrue(payload.startsWith("VERDANT_ACRE_BACKUP"), "Payload should start with backup header")
+
+        // Import backup payload
+        val importResult = LocalSaveBackupManager.importSaveFromPayload(payload)
+        assertTrue(importResult.isSuccess, "Importing valid payload should succeed")
+
+        val restoredState = importResult.getOrThrow()
+        assertEquals(3500L, restoredState.player.coins)
+        assertEquals(400L, restoredState.player.xp)
+        assertEquals(5, restoredState.player.level)
+        assertEquals(1, restoredState.player.tier)
+        assertEquals(80, restoredState.player.totalCropsSold)
+        assertEquals(Season.SUMMER, restoredState.season)
+        assertEquals(30, restoredState.silo.storage["wheat"])
+        assertEquals(12, restoredState.silo.storage["corn"])
+    }
+
+    @Test
+    fun testLocalSaveBackupFilePersistence() {
+        val originalState = GameState(
+            player = Player(coins = 90_000, level = 20, tier = 2),
+            season = Season.AUTUMN,
+            silo = Silo(level = 3, maxCapacity = 150, storage = mapOf("pumpkin" to 50))
+        )
+
+        // Export save to file
+        LocalSaveBackupManager.exportSaveToFile(originalState)
+
+        // Import save from file
+        val fileResult = LocalSaveBackupManager.importSaveFromFile()
+        assertTrue(fileResult.isSuccess, "Importing from saved file should succeed")
+
+        val restoredState = fileResult.getOrThrow()
+        assertEquals(90_000L, restoredState.player.coins)
+        assertEquals(20, restoredState.player.level)
+        assertEquals(2, restoredState.player.tier)
+        assertEquals(Season.AUTUMN, restoredState.season)
+        assertEquals(50, restoredState.silo.storage["pumpkin"])
+    }
+
+    @Test
+    fun testBackupPreservesPlantedCropsAndGrowthState() {
+        val wheat = CropCatalog.getCropById("wheat")!!
+        val carrot = CropCatalog.getCropById("carrot")!!
+        val pumpkin = CropCatalog.getCropById("pumpkin")!!
+        val chicken = AnimalCatalog.getAnimalById("chicken")!!
+
+        val defaultCenter = FarmGridConfig.createDefaultSquare(SquareDirection.CENTER)
+        val centerTiles = defaultCenter.tiles.map { row ->
+            row.map { tile ->
+                when {
+                    // Partially grown watered wheat
+                    tile.x == 1 && tile.y == 1 -> tile.copy(
+                        structure = TileStructure.CropPlot(crop = wheat, growthProgressSec = 3.5f, isWatered = true)
+                    )
+                    // Fully grown (ready for harvest) unwatered carrot
+                    tile.x == 1 && tile.y == 2 -> tile.copy(
+                        structure = TileStructure.CropPlot(crop = carrot, growthProgressSec = carrot.growthTimeSeconds.toFloat(), isWatered = false)
+                    )
+                    // Sprinkler next to wheat
+                    tile.x == 0 && tile.y == 1 -> tile.copy(
+                        structure = TileStructure.Sprinkler(range = 1)
+                    )
+                    // Animal pen with partially progressed chicken
+                    tile.x == 0 && tile.y == 0 -> tile.copy(
+                        structure = TileStructure.AnimalPen(animal = chicken, produceProgressSec = 6.25f)
+                    )
+                    else -> tile
+                }
+            }
+        }
+        val centerSquare = defaultCenter.copy(tiles = centerTiles)
+
+        val defaultNorth = FarmGridConfig.createDefaultSquare(SquareDirection.NORTH)
+        val northTiles = defaultNorth.tiles.map { row ->
+            row.map { tile ->
+                if (tile.x == 2 && tile.y == 3) {
+                    tile.copy(structure = TileStructure.CropPlot(crop = pumpkin, growthProgressSec = 42.0f, isWatered = false))
+                } else {
+                    tile
+                }
+            }
+        }
+        val northSquare = defaultNorth.copy(tiles = northTiles)
+
+        val originalState = GameState(
+            player = Player(coins = 1200, xp = 50, level = 10, tier = 0),
+            farmSquares = listOf(centerSquare, northSquare)
+        )
+
+        val payload = LocalSaveBackupManager.exportBackupPayload(originalState)
+        assertTrue(payload.contains("FARM_SQUARES:CENTER,NORTH"))
+        assertTrue(payload.contains("FARM_TILES:"))
+
+        val restored = LocalSaveBackupManager.importSaveFromPayload(payload).getOrThrow()
+        assertEquals(2, restored.farmSquares.size)
+        assertEquals(listOf(SquareDirection.CENTER, SquareDirection.NORTH), restored.farmSquares.map { it.direction })
+
+        val restoredCenter = restored.farmSquares[0]
+        val wheatPlot = restoredCenter.tiles[1][1].structure as TileStructure.CropPlot
+        assertEquals("wheat", wheatPlot.crop?.id)
+        assertEquals(3.5f, wheatPlot.growthProgressSec)
+        assertEquals(true, wheatPlot.isWatered)
+        assertEquals(false, wheatPlot.isReadyForHarvest)
+
+        val carrotPlot = restoredCenter.tiles[2][1].structure as TileStructure.CropPlot
+        assertEquals("carrot", carrotPlot.crop?.id)
+        assertEquals(carrot.growthTimeSeconds.toFloat(), carrotPlot.growthProgressSec)
+        assertEquals(false, carrotPlot.isWatered)
+        assertEquals(true, carrotPlot.isReadyForHarvest)
+
+        // Default unplanted crop plot should remain an empty CropPlot
+        val emptyPlot = restoredCenter.tiles[1][2].structure as TileStructure.CropPlot
+        assertEquals(null, emptyPlot.crop)
+
+        // Sprinkler, Silo, and AnimalPen preserved
+        assertEquals(TileStructure.Sprinkler(range = 1), restoredCenter.tiles[1][0].structure)
+        assertEquals(TileStructure.SiloBuilding, restoredCenter.tiles[2][2].structure)
+        val animalPen = restoredCenter.tiles[0][0].structure as TileStructure.AnimalPen
+        assertEquals("chicken", animalPen.animal?.id)
+        assertEquals(6.25f, animalPen.produceProgressSec)
+
+        // Expanded NORTH square crop preserved
+        val restoredNorth = restored.farmSquares[1]
+        val pumpkinPlot = restoredNorth.tiles[3][2].structure as TileStructure.CropPlot
+        assertEquals("pumpkin", pumpkinPlot.crop?.id)
+        assertEquals(42.0f, pumpkinPlot.growthProgressSec)
+        assertEquals(false, pumpkinPlot.isWatered)
+    }
+
+    @Test
+    fun testBackupBackwardCompatibilityAndClamping() {
+        // Legacy V1 payload without FARM_SQUARES or FARM_TILES
+        val legacyV1Payload = """
+            VERDANT_ACRE_BACKUP_V1
+            COINS:750
+            XP:10
+            LEVEL:1
+            TIER:0
+            CROPS_SOLD:5
+            SEASON:WINTER
+            SILO_LEVEL:1
+            SILO_MAX:50
+            SILO_STORAGE:wheat:4
+            TIMESTAMP:1700000000000
+        """.trimIndent()
+
+        val legacyRestored = LocalSaveBackupManager.importSaveFromPayload(legacyV1Payload).getOrThrow()
+        assertEquals(750L, legacyRestored.player.coins)
+        assertEquals(1, legacyRestored.farmSquares.size)
+        assertEquals(SquareDirection.CENTER, legacyRestored.farmSquares[0].direction)
+        assertEquals(TileStructure.SiloBuilding, legacyRestored.farmSquares[0].tiles[2][2].structure)
+        assertTrue(legacyRestored.farmSquares[0].tiles[1][1].structure is TileStructure.CropPlot)
+
+        // Payload with out-of-range growth progress and unknown crop ID
+        val edgePayload = """
+            VERDANT_ACRE_BACKUP_V2
+            COINS:500
+            FARM_SQUARES:CENTER
+            FARM_TILES:0,1,1,CROP,wheat,999.0,1;0,1,2,CROP,wheat,-5.0,0;0,1,3,CROP,nonexistent_crop,3.0,0
+        """.trimIndent()
+
+        val edgeRestored = LocalSaveBackupManager.importSaveFromPayload(edgePayload).getOrThrow()
+        val wheat = CropCatalog.getCropById("wheat")!!
+        val clampedHigh = edgeRestored.farmSquares[0].tiles[1][1].structure as TileStructure.CropPlot
+        assertEquals(wheat.growthTimeSeconds.toFloat(), clampedHigh.growthProgressSec)
+        assertEquals(true, clampedHigh.isWatered)
+
+        val clampedLow = edgeRestored.farmSquares[0].tiles[2][1].structure as TileStructure.CropPlot
+        assertEquals(0f, clampedLow.growthProgressSec)
+
+        val unknownCropPlot = edgeRestored.farmSquares[0].tiles[3][1].structure as TileStructure.CropPlot
+        assertEquals(null, unknownCropPlot.crop)
     }
 }

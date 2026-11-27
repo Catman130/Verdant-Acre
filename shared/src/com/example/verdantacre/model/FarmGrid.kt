@@ -75,4 +75,14 @@ object FarmGridConfig {
     fun getExpansionCost(unlockedSquareCount: Int): Long {
         return unlockedSquareCount * 500L
     }
+
+    fun getBuildingCost(structure: TileStructure): Long = when (structure) {
+        is TileStructure.CropPlot -> 50L
+        is TileStructure.AnimalPen -> 150L
+        is TileStructure.Sprinkler -> 300L
+        is TileStructure.SiloBuilding -> 400L
+        is TileStructure.Empty -> 0L
+    }
+
+    fun getDemolishRefund(structure: TileStructure): Long = getBuildingCost(structure) / 2
 }
