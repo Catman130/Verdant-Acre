@@ -3,13 +3,16 @@ package com.example.verdantacre.model
 data class PrestigeRequirements(
     val requiredGold: Long,
     val requiredCropsSold: Int,
-    val requiredFarmSquares: Int,
+    val requiredExpansionLevel: Int,
     val requiredPlayerLevel: Int
 ) {
-    fun isMet(player: Player, farmSquareCount: Int): Boolean {
+    val requiredFarmSize: Int
+        get() = FarmGridConfig.INITIAL_SIZE + (requiredExpansionLevel * 2)
+
+    fun isMet(player: Player, farmExpansionLevel: Int): Boolean {
         return player.coins >= requiredGold &&
                 player.totalCropsSold >= requiredCropsSold &&
-                farmSquareCount >= requiredFarmSquares &&
+                farmExpansionLevel >= requiredExpansionLevel &&
                 player.level >= requiredPlayerLevel
     }
 
@@ -18,7 +21,7 @@ data class PrestigeRequirements(
             return PrestigeRequirements(
                 requiredGold = (currentTier + 1) * 2500L,
                 requiredCropsSold = (currentTier + 1) * 50,
-                requiredFarmSquares = currentTier + 2,
+                requiredExpansionLevel = (currentTier + 1).coerceAtMost(FarmGridConfig.MAX_EXPANSION_LEVEL),
                 requiredPlayerLevel = (currentTier + 1) * 10
             )
         }

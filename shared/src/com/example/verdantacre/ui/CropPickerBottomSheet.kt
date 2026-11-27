@@ -67,16 +67,25 @@ fun CropPickerBottomSheet(
                 )
 
                 // Top Corner Actionable "Plant All" Button
+                val affordablePlantCount = if (activeCrop != null && activeCrop.seedCost > 0) {
+                    minOf(emptyPlotsCount, (player.coins / activeCrop.seedCost).toInt())
+                } else 0
+                val plantAllCost = (activeCrop?.seedCost ?: 0L) * affordablePlantCount
+
                 Button(
                     onClick = {
                         activeCrop?.let { crop -> onPlantAllCrops(crop) }
                     },
-                    enabled = emptyPlotsCount > 0 && activeCrop != null,
+                    enabled = affordablePlantCount > 0 && activeCrop != null,
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1B5E20)),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                 ) {
                     Text(
-                        text = if (activeCrop != null && emptyPlotsCount > 0) "🌱 Plant All ${activeCrop.name} ($emptyPlotsCount)" else "🌱 Plant All ($emptyPlotsCount)",
+                        text = if (activeCrop != null && affordablePlantCount > 0) {
+                            "🌱 Plant $affordablePlantCount ${activeCrop.name} ($plantAllCost 🪙)"
+                        } else {
+                            "🌱 Plant All ($emptyPlotsCount)"
+                        },
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -155,6 +164,7 @@ fun CropPickerBottomSheet(
             ) {
                 items(filteredCrops, key = { it.id }) { crop ->
                     val isUnlocked = player.level >= crop.unlockLevel
+                    val canAfford = player.canAfford(crop.seedCost)
                     val isSeasonalBonus = seasonalBonusCrops.contains(crop.id)
                     val isSelected = activeCrop?.id == crop.id
 
@@ -162,10 +172,11 @@ fun CropPickerBottomSheet(
                         crop = crop,
                         player = player,
                         isUnlocked = isUnlocked,
+                        canAfford = canAfford,
                         isSelected = isSelected,
                         isSeasonalBonus = isSeasonalBonus,
                         onSelect = {
-                            if (isUnlocked) {
+                            if (isUnlocked && canAfford) {
                                 selectedCrop = crop
                                 onCropSelected(crop)
                             }
@@ -182,6 +193,7 @@ private fun CropCard(
     crop: Crop,
     player: Player,
     isUnlocked: Boolean,
+    canAfford: Boolean,
     isSelected: Boolean,
     isSeasonalBonus: Boolean,
     onSelect: () -> Unit
@@ -193,8 +205,9 @@ private fun CropCard(
     val bonusPrice = (totalSellPrice - basePrice).coerceAtLeast(0L)
 
     val effectiveGrowthSec = (crop.growthTimeSeconds / player.speedBonusMultiplier).toInt().coerceAtLeast(1)
+    val isActionable = isUnlocked && canAfford
 
-    val bgColor = if (!isUnlocked) {
+    val bgColor = if (!isActionable) {
         MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
     } else if (isSeasonalBonus) {
         Color(0xFFFFF8E1)
@@ -202,9 +215,9 @@ private fun CropCard(
         MaterialTheme.colorScheme.surface
     }
 
-    val borderColor = if (isSelected && isUnlocked) {
+    val borderColor = if (isSelected && isActionable) {
         Color(0xFF2E7D32)
-    } else if (isSeasonalBonus && isUnlocked) {
+    } else if (isSeasonalBonus && isActionable) {
         Color(0xFFFFB300)
     } else {
         MaterialTheme.colorScheme.outlineVariant
@@ -215,11 +228,11 @@ private fun CropCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .border(
-                width = if (isSelected && isUnlocked) 3.dp else if (isSeasonalBonus && isUnlocked) 2.dp else 1.dp,
+                width = if (isSelected && isActionable) 3.dp else if (isSeasonalBonus && isActionable) 2.dp else 1.dp,
                 color = borderColor,
                 shape = RoundedCornerShape(12.dp)
             )
-            .clickable(enabled = isUnlocked, onClick = onSelect),
+            .clickable(enabled = isActionable, onClick = onSelect),
         colors = CardDefaults.cardColors(containerColor = bgColor)
     ) {
         Box(modifier = Modifier.padding(10.dp)) {
@@ -232,13 +245,14 @@ private fun CropCard(
                     text = crop.name,
                     fontWeight = FontWeight.Bold,
                     fontSize = 15.sp,
-                    color = if (isUnlocked) MaterialTheme.colorScheme.onSurface else Color.Gray
+                    color = if (isActionable) MaterialTheme.colorScheme.onSurface else Color.Gray
                 )
 
                 Text(
-                    text = "Tier ${crop.tier} • Lvl ${crop.unlockLevel}",
+                    text = "Seed: ${crop.seedCost} 🪙 • Lvl ${crop.unlockLevel}",
                     fontSize = 11.sp,
-                    color = Color.Gray
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (canAfford) Color(0xFF1B5E20) else Color(0xFFC62828)
                 )
 
                 Spacer(modifier = Modifier.height(6.dp))
@@ -255,7 +269,7 @@ private fun CropCard(
                         )
 
                         Text(
-                            text = "Total: $totalSellPrice 🪙",
+                            text = "Sells: $totalSellPrice 🪙",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             color = if (bonusPrice > 0) Color(0xFFE65100) else Color(0xFF2E7D32)

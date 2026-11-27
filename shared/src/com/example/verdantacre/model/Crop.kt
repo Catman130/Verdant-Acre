@@ -1,5 +1,7 @@
 package com.example.verdantacre.model
 
+import kotlin.math.roundToLong
+
 data class Crop(
     val id: String,
     val name: String,
@@ -8,7 +10,8 @@ data class Crop(
     val unlockLevel: Int,
     val growthTimeSeconds: Int,
     val baseSellPrice: Int,
-    val icon: String
+    val icon: String,
+    val seedCost: Long = (baseSellPrice * 0.35).roundToLong().coerceAtLeast(5L)
 ) {
     val xpReward: Int get() = (baseSellPrice * 0.4).toInt().coerceAtLeast(1)
 }

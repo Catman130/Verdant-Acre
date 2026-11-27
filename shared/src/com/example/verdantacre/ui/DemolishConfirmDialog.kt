@@ -28,7 +28,7 @@ fun DemolishConfirmDialog(
         is TileStructure.CropPlot -> if (structure.crop != null) "Crop Plot (${structure.crop.name})" else "Crop Plot"
         is TileStructure.AnimalPen -> if (structure.animal != null) "Animal Pen (${structure.animal.name})" else "Animal Pen"
         is TileStructure.Sprinkler -> "Sprinkler"
-        is TileStructure.SiloBuilding -> "Silo Building"
+        is TileStructure.SiloBuilding -> "Silo Building (Lv ${structure.level})"
         is TileStructure.Empty -> "Empty Plot"
     }
 

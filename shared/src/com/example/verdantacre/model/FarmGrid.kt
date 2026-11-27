@@ -2,6 +2,7 @@ package com.example.verdantacre.model
 
 sealed interface TileStructure {
     object Empty : TileStructure
+
     data class CropPlot(
         val crop: Crop? = null,
         val growthProgressSec: Float = 0f,
@@ -22,65 +23,155 @@ sealed interface TileStructure {
     }
 
     data class Sprinkler(val range: Int = 1) : TileStructure
-    object SiloBuilding : TileStructure
+
+    data class SiloBuilding(val level: Int = 1) : TileStructure {
+        val capacity: Int get() = SiloConfig.capacityForLevel(level)
+        val isMaxLevel: Boolean get() = level >= SiloConfig.MAX_LEVEL
+        val upgradeCost: Long? get() = SiloConfig.upgradeCostFromLevel(level)
+        val nextCapacity: Int get() = SiloConfig.capacityForLevel((level + 1).coerceAtMost(SiloConfig.MAX_LEVEL))
+    }
 }
 
 data class FarmTile(
-    val squareIndex: Int,
-    val x: Int, // 0..4
-    val y: Int, // 0..4
+    val x: Int,
+    val y: Int,
     val structure: TileStructure = TileStructure.Empty
 )
 
-enum class SquareDirection(val index: Int, val label: String, val offsetX: Int, val offsetY: Int) {
-    CENTER(0, "Center Plot", 0, 0),
-    NORTH(1, "North Expansion", 0, -1),
-    EAST(2, "East Expansion", 1, 0),
-    SOUTH(3, "South Expansion", 0, 1),
-    WEST(4, "West Expansion", -1, 0);
+data class FarmGrid(
+    val size: Int = FarmGridConfig.INITIAL_SIZE,
+    val expansionLevel: Int = 0,
+    val tiles: List<List<FarmTile>>
+) {
+    val totalTiles: Int get() = size * size
+    val canExpand: Boolean get() = expansionLevel < FarmGridConfig.MAX_EXPANSION_LEVEL
+    val nextSize: Int get() = size + 2
+    val nextExpansionCost: Long get() = FarmGridConfig.getExpansionCost(expansionLevel)
 
-    companion object {
-        fun fromIndex(index: Int): SquareDirection = entries.firstOrNull { it.index == index } ?: CENTER
+    fun getTile(x: Int, y: Int): FarmTile? = tiles.getOrNull(y)?.getOrNull(x)
+
+    fun allTiles(): List<FarmTile> = tiles.flatten()
+
+    fun totalSiloCapacity(): Int = allTiles().sumOf { tile ->
+        (tile.structure as? TileStructure.SiloBuilding)?.capacity ?: 0
+    }
+
+    fun siloTiles(): List<FarmTile> = allTiles().filter { it.structure is TileStructure.SiloBuilding }
+
+    fun updateTile(x: Int, y: Int, transform: (FarmTile) -> FarmTile): FarmGrid {
+        if (x !in 0 until size || y !in 0 until size) return this
+        val updatedTiles = tiles.mapIndexed { rowY, row ->
+            if (rowY == y) {
+                row.mapIndexed { colX, tile ->
+                    if (colX == x) transform(tile) else tile
+                }
+            } else row
+        }
+        return copy(tiles = updatedTiles)
+    }
+
+    fun swapTiles(fromX: Int, fromY: Int, toX: Int, toY: Int): FarmGrid {
+        val fromTile = getTile(fromX, fromY) ?: return this
+        val toTile = getTile(toX, toY) ?: return this
+        if (fromX == toX && fromY == toY) return this
+        val updatedTiles = tiles.mapIndexed { y, row ->
+            row.mapIndexed { x, tile ->
+                when {
+                    x == fromX && y == fromY -> tile.copy(structure = toTile.structure)
+                    x == toX && y == toY -> tile.copy(structure = fromTile.structure)
+                    else -> tile
+                }
+            }
+        }
+        return copy(tiles = updatedTiles)
+    }
+
+    fun expand(): FarmGrid {
+        if (!canExpand) return this
+        val newSize = size + 2
+        val newTiles = List(newSize) { newY ->
+            List(newSize) { newX ->
+                val oldX = newX - 1
+                val oldY = newY - 1
+                val structure = if (oldX in 0 until size && oldY in 0 until size) {
+                    tiles[oldY][oldX].structure
+                } else {
+                    TileStructure.Empty
+                }
+                FarmTile(x = newX, y = newY, structure = structure)
+            }
+        }
+        return FarmGrid(
+            size = newSize,
+            expansionLevel = expansionLevel + 1,
+            tiles = newTiles
+        )
     }
 }
 
-data class FarmSquare(
-    val direction: SquareDirection,
-    val tiles: List<List<FarmTile>> // 5x5 grid
-)
-
 object FarmGridConfig {
-    const val SQUARE_SIZE = 5
+    const val INITIAL_SIZE = 5
+    const val MAX_EXPANSION_LEVEL = 5 // 5x5 -> 7x7 -> 9x9 -> 11x11 -> 13x13 -> 15x15
+    const val STARTING_COINS = 1500L
 
-    fun createDefaultSquare(direction: SquareDirection): FarmSquare {
-        val grid = List(SQUARE_SIZE) { y ->
-            List(SQUARE_SIZE) { x ->
-                FarmTile(
-                    squareIndex = direction.index,
-                    x = x,
-                    y = y,
-                    structure = if (direction == SquareDirection.CENTER && x == 2 && y == 2) {
-                        TileStructure.SiloBuilding
-                    } else if (direction == SquareDirection.CENTER && (x in 1..3 && y in 1..3) && !(x == 2 && y == 2)) {
-                        TileStructure.CropPlot()
-                    } else {
-                        TileStructure.Empty
-                    }
-                )
+    fun createBlankFarm(
+        size: Int = INITIAL_SIZE,
+        expansionLevel: Int = ((size - INITIAL_SIZE) / 2).coerceAtLeast(0)
+    ): FarmGrid {
+        val safeSize = size.coerceAtLeast(INITIAL_SIZE)
+        val grid = List(safeSize) { y ->
+            List(safeSize) { x ->
+                FarmTile(x = x, y = y, structure = TileStructure.Empty)
             }
         }
-        return FarmSquare(direction, grid)
+        return FarmGrid(size = safeSize, expansionLevel = expansionLevel, tiles = grid)
     }
 
-    fun getExpansionCost(unlockedSquareCount: Int): Long {
-        return unlockedSquareCount * 500L
+    fun getExpansionCost(currentExpansionLevel: Int): Long {
+        return (currentExpansionLevel + 1) * 500L
+    }
+
+    fun getWateredCoordinates(farmGrid: FarmGrid): Set<Pair<Int, Int>> {
+        val watered = mutableSetOf<Pair<Int, Int>>()
+        for (row in farmGrid.tiles) {
+            for (tile in row) {
+                val sprinkler = tile.structure as? TileStructure.Sprinkler ?: continue
+                val range = sprinkler.range
+                for (dy in -range..range) {
+                    for (dx in -range..range) {
+                        val nx = tile.x + dx
+                        val ny = tile.y + dy
+                        if (nx in 0 until farmGrid.size && ny in 0 until farmGrid.size) {
+                            watered.add(nx to ny)
+                        }
+                    }
+                }
+            }
+        }
+        return watered
+    }
+
+    fun refreshWateredState(farmGrid: FarmGrid): FarmGrid {
+        val wateredCoords = getWateredCoordinates(farmGrid)
+        val updatedTiles = farmGrid.tiles.map { row ->
+            row.map { tile ->
+                val struct = tile.structure
+                if (struct is TileStructure.CropPlot) {
+                    val isWatered = wateredCoords.contains(tile.x to tile.y)
+                    if (struct.isWatered != isWatered) {
+                        tile.copy(structure = struct.copy(isWatered = isWatered))
+                    } else tile
+                } else tile
+            }
+        }
+        return farmGrid.copy(tiles = updatedTiles)
     }
 
     fun getBuildingCost(structure: TileStructure): Long = when (structure) {
         is TileStructure.CropPlot -> 50L
         is TileStructure.AnimalPen -> 150L
         is TileStructure.Sprinkler -> 300L
-        is TileStructure.SiloBuilding -> 400L
+        is TileStructure.SiloBuilding -> SiloConfig.totalInvestedCost(structure.level)
         is TileStructure.Empty -> 0L
     }
 

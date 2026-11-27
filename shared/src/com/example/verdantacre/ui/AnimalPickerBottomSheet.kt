@@ -23,6 +23,7 @@ import com.example.verdantacre.model.AnimalCatalog
 @Composable
 fun AnimalPickerBottomSheet(
     playerLevel: Int,
+    playerCoins: Long,
     emptyPensCount: Int,
     onDismiss: () -> Unit,
     onAnimalSelected: (Animal) -> Unit,
@@ -40,6 +41,10 @@ fun AnimalPickerBottomSheet(
     }
 
     val activeAnimal = selectedAnimal ?: filteredAnimals.firstOrNull { playerLevel >= it.unlockLevel }
+    val affordableAddCount = if (activeAnimal != null && activeAnimal.buyCost > 0) {
+        minOf(emptyPensCount, (playerCoins / activeAnimal.buyCost).toInt())
+    } else 0
+    val addAllCost = (activeAnimal?.buyCost ?: 0L) * affordableAddCount
 
     @Suppress("DEPRECATION")
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -59,7 +64,7 @@ fun AnimalPickerBottomSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "🛖 Add Animals",
+                    text = "🛖 Buy Animals",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold
                 )
@@ -69,12 +74,16 @@ fun AnimalPickerBottomSheet(
                     onClick = {
                         activeAnimal?.let { animal -> onAddAllAnimals(animal) }
                     },
-                    enabled = emptyPensCount > 0 && activeAnimal != null,
+                    enabled = affordableAddCount > 0 && activeAnimal != null,
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF6D4C41)),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                 ) {
                     Text(
-                        text = if (activeAnimal != null && emptyPensCount > 0) "🛖 Add All ${activeAnimal.name} ($emptyPensCount)" else "🛖 Add All ($emptyPensCount)",
+                        text = if (activeAnimal != null && affordableAddCount > 0) {
+                            "🛖 Buy $affordableAddCount ${activeAnimal.name} ($addAllCost 🪙)"
+                        } else {
+                            "🛖 Buy All ($emptyPensCount)"
+                        },
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -128,9 +137,11 @@ fun AnimalPickerBottomSheet(
             ) {
                 items(filteredAnimals, key = { it.id }) { animal ->
                     val isUnlocked = playerLevel >= animal.unlockLevel
+                    val canAfford = playerCoins >= animal.buyCost
+                    val isActionable = isUnlocked && canAfford
                     val isSelected = activeAnimal?.id == animal.id
 
-                    val borderColor = if (isSelected && isUnlocked) {
+                    val borderColor = if (isSelected && isActionable) {
                         Color(0xFF6D4C41)
                     } else {
                         MaterialTheme.colorScheme.outlineVariant
@@ -141,16 +152,16 @@ fun AnimalPickerBottomSheet(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
                             .border(
-                                width = if (isSelected && isUnlocked) 3.dp else 1.dp,
+                                width = if (isSelected && isActionable) 3.dp else 1.dp,
                                 color = borderColor,
                                 shape = RoundedCornerShape(12.dp)
                             )
-                            .clickable(enabled = isUnlocked) {
+                            .clickable(enabled = isActionable) {
                                 selectedAnimal = animal
                                 onAnimalSelected(animal)
                             },
                         colors = CardDefaults.cardColors(
-                            containerColor = if (isUnlocked) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                            containerColor = if (isActionable) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
                         )
                     ) {
                         Box(modifier = Modifier.padding(10.dp)) {
@@ -163,13 +174,14 @@ fun AnimalPickerBottomSheet(
                                     text = animal.name,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 15.sp,
-                                    color = if (isUnlocked) MaterialTheme.colorScheme.onSurface else Color.Gray
+                                    color = if (isActionable) MaterialTheme.colorScheme.onSurface else Color.Gray
                                 )
 
                                 Text(
-                                    text = "Produces: ${animal.productName}",
+                                    text = "Buy: ${animal.buyCost} 🪙 • ${animal.productName}",
                                     fontSize = 11.sp,
-                                    color = Color.Gray
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (canAfford) Color(0xFF6D4C41) else Color(0xFFC62828)
                                 )
 
                                 Spacer(modifier = Modifier.height(6.dp))
@@ -185,7 +197,7 @@ fun AnimalPickerBottomSheet(
                                         )
 
                                         Text(
-                                            text = "${animal.baseSellPrice}🪙",
+                                            text = "Sells: ${animal.baseSellPrice}🪙",
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.Bold,
                                             color = Color(0xFF2E7D32)

@@ -10,23 +10,25 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlin.time.Duration.Companion.seconds
 
 enum class BuildingType(val displayName: String, val cost: Long, val icon: String, val description: String) {
-    CROP_PLOT("Crop Plot", 50, "🌱", "A 5x5 plot to plant and harvest crops"),
+    CROP_PLOT("Crop Plot", 50, "🌱", "A plot to plant and harvest crops"),
     ANIMAL_PEN("Animal Pen", 150, "🛖", "Houses animals to produce animal goods"),
     SPRINKLER("Sprinkler", 300, "🚰", "Waters crops in 3x3 tiles, doubling growth rate"),
-    SILO("Silo Upgrade", 400, "🌾", "Increases Silo storage capacity by +50"),
-    FARM_EXPANSION("Expand 5x5 Grid", 500, "🚜", "Unlocks a new 5x5 farm square plot"),
+    SILO("Silo", SiloConfig.BASE_BUILD_COST, "🌾", "Placeable storage (+50 cap, upgradeable up to Lv 3)"),
+    FARM_EXPANSION("Expand Farm", 500, "🚜", "Expands your farm +1 tile in all directions"),
+    MOVE("Move / Swap Tile", 0, "↔️", "Move a building or plot to another tile for free"),
     DEMOLISH("Demolish Structure", 0, "🧹", "Remove building or plot for a 50% coin refund")
 }
 
 data class GameState(
-    val player: Player = Player(coins = 500, xp = 0, level = 0),
-    val farmSquares: List<FarmSquare> = listOf(FarmGridConfig.createDefaultSquare(SquareDirection.CENTER)),
+    val player: Player = Player(coins = FarmGridConfig.STARTING_COINS, xp = 0, level = 0),
+    val farmGrid: FarmGrid = FarmGridConfig.createBlankFarm(),
     val season: Season = Season.SPRING,
     val seasonTimerSeconds: Int = SeasonConfig.SEASON_DURATION_SECONDS,
     val seasonalBonusCrops: Set<String> = SeasonConfig.rollSeasonalBonusCrops(CropCatalog.ALL_CROPS),
-    val silo: Silo = Silo(),
+    val silo: Silo = Silo(maxCapacity = 0),
     val selectedTile: FarmTile? = null,
     val isPlantPickerOpen: Boolean = false,
     val isBuildMenuOpen: Boolean = false,
@@ -34,6 +36,7 @@ data class GameState(
     val isPrestigeDialogOpen: Boolean = false,
     val isBackupDialogOpen: Boolean = false,
     val isLocalResetConfirmOpen: Boolean = false,
+    val isExpandConfirmOpen: Boolean = false,
     val backupPayloadCode: String = "",
     val activePlacement: PlacementSelection? = null,
     val demolishTargetTile: FarmTile? = null,
@@ -57,7 +60,7 @@ class GameViewModel : ViewModel() {
         gameLoopJob?.cancel()
         gameLoopJob = viewModelScope.launch {
             while (true) {
-                delay(1000L)
+                delay(1.seconds)
                 tickSecond()
             }
         }
@@ -75,76 +78,58 @@ class GameViewModel : ViewModel() {
                 newBonusCrops = SeasonConfig.rollSeasonalBonusCrops(CropCatalog.ALL_CROPS)
             }
 
-            // Calculate sprinkler coverage
-            val wateredTiles = getWateredTiles(currentState.farmSquares)
+            val wateredCoords = FarmGridConfig.getWateredCoordinates(currentState.farmGrid)
             val speedMultiplier = currentState.player.speedBonusMultiplier
 
-            // Update tiles growth and produce
-            val updatedSquares = currentState.farmSquares.map { square ->
-                val updatedTiles = square.tiles.map { row ->
-                    row.map { tile ->
-                        val newStructure = when (val struct = tile.structure) {
-                            is TileStructure.CropPlot -> {
-                                if (struct.crop != null && struct.growthProgressSec < struct.crop.growthTimeSeconds) {
-                                    val isWatered = wateredTiles.contains(tile.squareIndex to (tile.x to tile.y))
-                                    val baseSpeed = if (isWatered) 2.0f else 1.0f
-                                    val growthSpeed = baseSpeed * speedMultiplier
-                                    val newProgress = (struct.growthProgressSec + growthSpeed).coerceAtMost(struct.crop.growthTimeSeconds.toFloat())
-                                    struct.copy(growthProgressSec = newProgress, isWatered = isWatered)
-                                } else struct
-                            }
-                            is TileStructure.AnimalPen -> {
-                                if (struct.animal != null && struct.produceProgressSec < struct.animal.produceTimeSeconds) {
-                                    val produceSpeed = 1.0f * speedMultiplier
-                                    val newProgress = (struct.produceProgressSec + produceSpeed).coerceAtMost(struct.animal.produceTimeSeconds.toFloat())
-                                    struct.copy(produceProgressSec = newProgress)
-                                } else struct
-                            }
-                            else -> struct
+            val updatedTiles = currentState.farmGrid.tiles.map { row ->
+                row.map { tile ->
+                    val newStructure = when (val struct = tile.structure) {
+                        is TileStructure.CropPlot -> {
+                            val isWatered = wateredCoords.contains(tile.x to tile.y)
+                            if (struct.crop != null && struct.growthProgressSec < struct.crop.growthTimeSeconds) {
+                                val baseSpeed = if (isWatered) 2.0f else 1.0f
+                                val growthSpeed = baseSpeed * speedMultiplier
+                                val newProgress = (struct.growthProgressSec + growthSpeed)
+                                    .coerceAtMost(struct.crop.growthTimeSeconds.toFloat())
+                                struct.copy(growthProgressSec = newProgress, isWatered = isWatered)
+                            } else if (struct.isWatered != isWatered) {
+                                struct.copy(isWatered = isWatered)
+                            } else struct
                         }
-                        tile.copy(structure = newStructure)
+                        is TileStructure.AnimalPen -> {
+                            if (struct.animal != null && struct.produceProgressSec < struct.animal.produceTimeSeconds) {
+                                val produceSpeed = 1.0f * speedMultiplier
+                                val newProgress = (struct.produceProgressSec + produceSpeed)
+                                    .coerceAtMost(struct.animal.produceTimeSeconds.toFloat())
+                                struct.copy(produceProgressSec = newProgress)
+                            } else struct
+                        }
+                        else -> struct
                     }
+                    tile.copy(structure = newStructure)
                 }
-                square.copy(tiles = updatedTiles)
             }
 
-            // Keep selectedTile sync
+            val updatedGrid = currentState.farmGrid.copy(tiles = updatedTiles)
             val updatedSelected = currentState.selectedTile?.let { sel ->
-                updatedSquares.firstOrNull { it.direction.index == sel.squareIndex }
-                    ?.tiles?.getOrNull(sel.y)?.getOrNull(sel.x)
+                updatedGrid.getTile(sel.x, sel.y)
+            }
+            val updatedPlacement = when (val placement = currentState.activePlacement) {
+                is PlacementSelection.Move -> placement.copy(
+                    sourceTile = placement.sourceTile?.let { src -> updatedGrid.getTile(src.x, src.y) }
+                )
+                else -> placement
             }
 
             currentState.copy(
                 seasonTimerSeconds = newSeasonTimer,
                 season = newSeason,
                 seasonalBonusCrops = newBonusCrops,
-                farmSquares = updatedSquares,
-                selectedTile = updatedSelected
+                farmGrid = updatedGrid,
+                selectedTile = updatedSelected,
+                activePlacement = updatedPlacement
             )
         }
-    }
-
-    private fun getWateredTiles(squares: List<FarmSquare>): Set<Pair<Int, Pair<Int, Int>>> {
-        val set = mutableSetOf<Pair<Int, Pair<Int, Int>>>()
-        for (square in squares) {
-            for (row in square.tiles) {
-                for (tile in row) {
-                    if (tile.structure is TileStructure.Sprinkler) {
-                        val range = tile.structure.range
-                        for (dy in -range..range) {
-                            for (dx in -range..range) {
-                                val nx = tile.x + dx
-                                val ny = tile.y + dy
-                                if (nx in 0 until FarmGridConfig.SQUARE_SIZE && ny in 0 until FarmGridConfig.SQUARE_SIZE) {
-                                    set.add(tile.squareIndex to (nx to ny))
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        return set
     }
 
     fun selectTile(tile: FarmTile) {
@@ -171,6 +156,11 @@ class GameViewModel : ViewModel() {
                     return
                 }
             }
+            is TileStructure.SiloBuilding -> {
+                selectTile(tile)
+                openSiloDialog()
+                return
+            }
             else -> {}
         }
         selectTile(tile)
@@ -183,9 +173,10 @@ class GameViewModel : ViewModel() {
                 isPlantPickerOpen = false,
                 isBuildMenuOpen = false,
                 toastMessage = when (selection) {
-                    is PlacementSelection.PlantCrop -> "Targeting: Plant ${selection.crop.name}. Tap an empty plot!"
-                    is PlacementSelection.AddAnimal -> "Targeting: Add ${selection.animal.name}. Tap an empty pen!"
-                    is PlacementSelection.Build -> "Targeting: Build ${selection.buildingType.displayName}. Tap a tile!"
+                    is PlacementSelection.PlantCrop -> "Targeting: Plant ${selection.crop.name} (${selection.crop.seedCost} 🪙). Tap an empty plot!"
+                    is PlacementSelection.AddAnimal -> "Targeting: Add ${selection.animal.name} (${selection.animal.buyCost} 🪙). Tap an empty pen!"
+                    is PlacementSelection.Build -> "Targeting: Build ${selection.buildingType.displayName} (${selection.buildingType.cost} 🪙). Tap an empty tile!"
+                    is PlacementSelection.Move -> "Move Mode: Tap a tile with a building or plot to move it!"
                     is PlacementSelection.Demolish -> "Targeting: Demolish. Tap a tile for 50% refund!"
                 }
             )
@@ -240,15 +231,72 @@ class GameViewModel : ViewModel() {
                 assignAnimalToSpecificTile(target, placement.animal)
             }
             is PlacementSelection.Build -> {
-                if (placement.buildingType == BuildingType.DEMOLISH) {
-                    openDemolishConfirm(target)
-                } else {
-                    buildStructureOnSpecificTile(target, placement.buildingType)
+                when (placement.buildingType) {
+                    BuildingType.DEMOLISH -> openDemolishConfirm(target)
+                    BuildingType.MOVE -> enterPlacementMode(PlacementSelection.Move())
+                    BuildingType.FARM_EXPANSION -> openExpandFarmConfirm()
+                    else -> buildStructureOnSpecificTile(target, placement.buildingType)
                 }
+            }
+            is PlacementSelection.Move -> {
+                handleMoveTileTap(target, placement.sourceTile)
             }
             is PlacementSelection.Demolish -> {
                 openDemolishConfirm(target)
             }
+        }
+    }
+
+    private fun handleMoveTileTap(target: FarmTile, sourceTile: FarmTile?) {
+        if (sourceTile == null) {
+            if (target.structure is TileStructure.Empty) {
+                showToast("Tap a tile with a building or plot to move it!")
+                return
+            }
+            _uiState.update {
+                it.copy(
+                    activePlacement = PlacementSelection.Move(sourceTile = target),
+                    selectedTile = target,
+                    toastMessage = "Selected tile (${target.x + 1}, ${target.y + 1}). Tap destination tile to move or swap!"
+                )
+            }
+            return
+        }
+
+        if (sourceTile.x == target.x && sourceTile.y == target.y) {
+            _uiState.update {
+                it.copy(
+                    activePlacement = PlacementSelection.Move(sourceTile = null),
+                    toastMessage = "Selection cleared. Tap a tile to move!"
+                )
+            }
+            return
+        }
+
+        moveOrSwapTiles(sourceTile, target)
+    }
+
+    fun moveOrSwapTiles(from: FarmTile, to: FarmTile) {
+        val state = _uiState.value
+        val currentFrom = state.farmGrid.getTile(from.x, from.y) ?: return
+        val currentTo = state.farmGrid.getTile(to.x, to.y) ?: return
+        if (currentFrom.structure is TileStructure.Empty) {
+            showToast("Source tile is empty!")
+            return
+        }
+
+        val swappedGrid = FarmGridConfig.refreshWateredState(
+            state.farmGrid.swapTiles(currentFrom.x, currentFrom.y, currentTo.x, currentTo.y)
+        )
+        val wasSwap = currentTo.structure !is TileStructure.Empty
+
+        _uiState.update {
+            it.copy(
+                farmGrid = swappedGrid,
+                selectedTile = swappedGrid.getTile(currentTo.x, currentTo.y),
+                activePlacement = PlacementSelection.Move(sourceTile = null),
+                toastMessage = if (wasSwap) "Swapped tiles!" else "Moved tile!"
+            )
         }
     }
 
@@ -258,24 +306,23 @@ class GameViewModel : ViewModel() {
             showToast("Requires Level ${crop.unlockLevel}!")
             return
         }
-
-        val updatedSquares = state.farmSquares.map { square ->
-            if (square.direction.index == target.squareIndex) {
-                val updatedTiles = square.tiles.map { row ->
-                    row.map { tile ->
-                        if (tile.x == target.x && tile.y == target.y) {
-                            tile.copy(structure = TileStructure.CropPlot(crop = crop, growthProgressSec = 0f))
-                        } else tile
-                    }
-                }
-                square.copy(tiles = updatedTiles)
-            } else square
+        if (!state.player.canAfford(crop.seedCost)) {
+            showToast("Not enough coins! ${crop.name} seeds cost ${crop.seedCost} 🪙.")
+            return
         }
+
+        val updatedGrid = FarmGridConfig.refreshWateredState(
+            state.farmGrid.updateTile(target.x, target.y) { tile ->
+                tile.copy(structure = TileStructure.CropPlot(crop = crop, growthProgressSec = 0f))
+            }
+        )
 
         _uiState.update { st ->
             st.copy(
-                farmSquares = updatedSquares,
-                toastMessage = "Planted ${crop.name}!"
+                player = st.player.spendCoins(crop.seedCost),
+                farmGrid = updatedGrid,
+                selectedTile = updatedGrid.getTile(target.x, target.y),
+                toastMessage = "Planted ${crop.name} (-${crop.seedCost} 🪙)!"
             )
         }
     }
@@ -286,24 +333,21 @@ class GameViewModel : ViewModel() {
             showToast("Requires Level ${animal.unlockLevel}!")
             return
         }
+        if (!state.player.canAfford(animal.buyCost)) {
+            showToast("Not enough coins! ${animal.name} costs ${animal.buyCost} 🪙.")
+            return
+        }
 
-        val updatedSquares = state.farmSquares.map { square ->
-            if (square.direction.index == target.squareIndex) {
-                val updatedTiles = square.tiles.map { row ->
-                    row.map { tile ->
-                        if (tile.x == target.x && tile.y == target.y) {
-                            tile.copy(structure = TileStructure.AnimalPen(animal = animal, produceProgressSec = 0f))
-                        } else tile
-                    }
-                }
-                square.copy(tiles = updatedTiles)
-            } else square
+        val updatedGrid = state.farmGrid.updateTile(target.x, target.y) { tile ->
+            tile.copy(structure = TileStructure.AnimalPen(animal = animal, produceProgressSec = 0f))
         }
 
         _uiState.update { st ->
             st.copy(
-                farmSquares = updatedSquares,
-                toastMessage = "Added ${animal.name} to pen!"
+                player = st.player.spendCoins(animal.buyCost),
+                farmGrid = updatedGrid,
+                selectedTile = updatedGrid.getTile(target.x, target.y),
+                toastMessage = "Bought ${animal.name} (-${animal.buyCost} 🪙)!"
             )
         }
     }
@@ -316,7 +360,7 @@ class GameViewModel : ViewModel() {
         }
 
         if (!state.player.canAfford(buildingType.cost)) {
-            showToast("Not enough coins! Cost: ${buildingType.cost}")
+            showToast("Not enough coins! Cost: ${buildingType.cost} 🪙")
             return
         }
 
@@ -324,45 +368,39 @@ class GameViewModel : ViewModel() {
             BuildingType.CROP_PLOT -> TileStructure.CropPlot()
             BuildingType.ANIMAL_PEN -> TileStructure.AnimalPen()
             BuildingType.SPRINKLER -> TileStructure.Sprinkler()
-            BuildingType.SILO -> TileStructure.SiloBuilding
-            BuildingType.FARM_EXPANSION, BuildingType.DEMOLISH -> TileStructure.Empty
+            BuildingType.SILO -> TileStructure.SiloBuilding(level = 1)
+            BuildingType.FARM_EXPANSION, BuildingType.MOVE, BuildingType.DEMOLISH -> TileStructure.Empty
         }
 
         val newPlayer = state.player.spendCoins(buildingType.cost)
-        val updatedSquares = state.farmSquares.map { square ->
-            if (square.direction.index == target.squareIndex) {
-                val newTiles = square.tiles.map { row ->
-                    row.map { t ->
-                        if (t.x == target.x && t.y == target.y) {
-                            t.copy(structure = newStructure)
-                        } else t
-                    }
-                }
-                square.copy(tiles = newTiles)
-            } else square
-        }
+        val updatedGrid = FarmGridConfig.refreshWateredState(
+            state.farmGrid.updateTile(target.x, target.y) { it.copy(structure = newStructure) }
+        )
+        val updatedSilo = state.silo.withCapacity(updatedGrid.totalSiloCapacity())
 
         _uiState.update {
             it.copy(
                 player = newPlayer,
-                farmSquares = updatedSquares,
-                toastMessage = "Built ${buildingType.displayName}!"
+                farmGrid = updatedGrid,
+                silo = updatedSilo,
+                selectedTile = updatedGrid.getTile(target.x, target.y),
+                toastMessage = "Built ${buildingType.displayName} (-${buildingType.cost} 🪙)!"
             )
         }
     }
 
     fun getEmptyCropPlotsCount(): Int {
-        return _uiState.value.farmSquares.flatMap { it.tiles.flatten() }
+        return _uiState.value.farmGrid.allTiles()
             .count { val struct = it.structure; struct is TileStructure.CropPlot && struct.crop == null }
     }
 
     fun getEmptyAnimalPensCount(): Int {
-        return _uiState.value.farmSquares.flatMap { it.tiles.flatten() }
+        return _uiState.value.farmGrid.allTiles()
             .count { val struct = it.structure; struct is TileStructure.AnimalPen && struct.animal == null }
     }
 
     fun getReadyHarvestItemsCount(): Int {
-        return _uiState.value.farmSquares.flatMap { it.tiles.flatten() }
+        return _uiState.value.farmGrid.allTiles()
             .count { tile ->
                 when (val struct = tile.structure) {
                     is TileStructure.CropPlot -> struct.isReadyForHarvest
@@ -404,53 +442,80 @@ class GameViewModel : ViewModel() {
         _uiState.update { it.copy(isPrestigeDialogOpen = false) }
     }
 
+    fun openExpandFarmConfirm() {
+        val grid = _uiState.value.farmGrid
+        if (!grid.canExpand) {
+            showToast("Farm is already at maximum size (${grid.size}x${grid.size})!")
+            return
+        }
+        _uiState.update {
+            it.copy(
+                isBuildMenuOpen = false,
+                isExpandConfirmOpen = true
+            )
+        }
+    }
+
+    fun dismissExpandFarmConfirm() {
+        _uiState.update { it.copy(isExpandConfirmOpen = false) }
+    }
+
+    fun confirmExpandFarm() {
+        val state = _uiState.value
+        val grid = state.farmGrid
+        if (!grid.canExpand) {
+            _uiState.update {
+                it.copy(
+                    isExpandConfirmOpen = false,
+                    toastMessage = "Farm is already at maximum size (${grid.size}x${grid.size})!"
+                )
+            }
+            return
+        }
+
+        val cost = grid.nextExpansionCost
+        if (!state.player.canAfford(cost)) {
+            showToast("Need $cost coins to expand farm to ${grid.nextSize}x${grid.nextSize}!")
+            return
+        }
+
+        val expandedGrid = FarmGridConfig.refreshWateredState(grid.expand())
+        val newPlayer = state.player.spendCoins(cost)
+
+        _uiState.update {
+            it.copy(
+                player = newPlayer,
+                farmGrid = expandedGrid,
+                selectedTile = null,
+                activePlacement = null,
+                isExpandConfirmOpen = false,
+                toastMessage = "Expanded farm to ${expandedGrid.size}x${expandedGrid.size} (+1 tile in all directions)!"
+            )
+        }
+    }
+
     fun plantCrop(crop: Crop) {
         val state = _uiState.value
         if (state.player.level < crop.unlockLevel) {
             showToast("Requires Level ${crop.unlockLevel}!")
             return
         }
-
-        var targetTile: FarmTile? = null
-        for (square in state.farmSquares) {
-            for (row in square.tiles) {
-                for (tile in row) {
-                    val struct = tile.structure
-                    if (struct is TileStructure.CropPlot && struct.crop == null) {
-                        targetTile = tile
-                        break
-                    }
-                }
-                if (targetTile != null) break
-            }
-            if (targetTile != null) break
+        if (!state.player.canAfford(crop.seedCost)) {
+            showToast("Not enough coins! ${crop.name} seeds cost ${crop.seedCost} 🪙.")
+            return
         }
 
-        if (targetTile == null) {
+        val target = state.farmGrid.allTiles().firstOrNull {
+            val struct = it.structure
+            struct is TileStructure.CropPlot && struct.crop == null
+        }
+
+        if (target == null) {
             showToast("No empty crop plots available!")
             return
         }
 
-        val target = targetTile
-        val updatedSquares = state.farmSquares.map { square ->
-            if (square.direction.index == target.squareIndex) {
-                val updatedTiles = square.tiles.map { row ->
-                    row.map { tile ->
-                        if (tile.x == target.x && tile.y == target.y) {
-                            tile.copy(structure = TileStructure.CropPlot(crop = crop, growthProgressSec = 0f))
-                        } else tile
-                    }
-                }
-                square.copy(tiles = updatedTiles)
-            } else square
-        }
-
-        _uiState.update { st ->
-            st.copy(
-                farmSquares = updatedSquares,
-                toastMessage = "Planted ${crop.name}!"
-            )
-        }
+        plantCropOnSpecificTile(target, crop)
     }
 
     fun plantAllCrops(crop: Crop) {
@@ -460,29 +525,39 @@ class GameViewModel : ViewModel() {
             return
         }
 
-        var plantedCount = 0
-        val updatedSquares = state.farmSquares.map { square ->
-            val updatedTiles = square.tiles.map { row ->
-                row.map { tile ->
-                    val struct = tile.structure
-                    if (struct is TileStructure.CropPlot && struct.crop == null) {
-                        plantedCount++
-                        tile.copy(structure = TileStructure.CropPlot(crop = crop, growthProgressSec = 0f))
-                    } else tile
-                }
-            }
-            square.copy(tiles = updatedTiles)
-        }
-
-        if (plantedCount == 0) {
+        val emptyPlotsCount = getEmptyCropPlotsCount()
+        if (emptyPlotsCount == 0) {
             showToast("No empty crop plots available to plant!")
             return
         }
 
+        if (!state.player.canAfford(crop.seedCost)) {
+            showToast("Not enough coins! ${crop.name} seeds cost ${crop.seedCost} 🪙 each.")
+            return
+        }
+
+        var remainingCoins = state.player.coins
+        var plantedCount = 0
+        val updatedTiles = state.farmGrid.tiles.map { row ->
+            row.map { tile ->
+                val struct = tile.structure
+                if (struct is TileStructure.CropPlot && struct.crop == null && remainingCoins >= crop.seedCost) {
+                    remainingCoins -= crop.seedCost
+                    plantedCount++
+                    tile.copy(structure = TileStructure.CropPlot(crop = crop, growthProgressSec = 0f))
+                } else tile
+            }
+        }
+
+        val totalCost = plantedCount * crop.seedCost
+        val updatedGrid = FarmGridConfig.refreshWateredState(state.farmGrid.copy(tiles = updatedTiles))
+
         _uiState.update { st ->
             st.copy(
-                farmSquares = updatedSquares,
-                toastMessage = "Planted $plantedCount x ${crop.name} across all empty plots!"
+                player = st.player.spendCoins(totalCost),
+                farmGrid = updatedGrid,
+                isPlantPickerOpen = false,
+                toastMessage = "Planted $plantedCount x ${crop.name} (-$totalCost 🪙)!"
             )
         }
     }
@@ -493,47 +568,22 @@ class GameViewModel : ViewModel() {
             showToast("Requires Level ${animal.unlockLevel}!")
             return
         }
-
-        var targetTile: FarmTile? = null
-        for (square in state.farmSquares) {
-            for (row in square.tiles) {
-                for (tile in row) {
-                    val struct = tile.structure
-                    if (struct is TileStructure.AnimalPen && struct.animal == null) {
-                        targetTile = tile
-                        break
-                    }
-                }
-                if (targetTile != null) break
-            }
-            if (targetTile != null) break
+        if (!state.player.canAfford(animal.buyCost)) {
+            showToast("Not enough coins! ${animal.name} costs ${animal.buyCost} 🪙.")
+            return
         }
 
-        if (targetTile == null) {
+        val target = state.farmGrid.allTiles().firstOrNull {
+            val struct = it.structure
+            struct is TileStructure.AnimalPen && struct.animal == null
+        }
+
+        if (target == null) {
             showToast("No empty animal pens available!")
             return
         }
 
-        val target = targetTile
-        val updatedSquares = state.farmSquares.map { square ->
-            if (square.direction.index == target.squareIndex) {
-                val updatedTiles = square.tiles.map { row ->
-                    row.map { tile ->
-                        if (tile.x == target.x && tile.y == target.y) {
-                            tile.copy(structure = TileStructure.AnimalPen(animal = animal, produceProgressSec = 0f))
-                        } else tile
-                    }
-                }
-                square.copy(tiles = updatedTiles)
-            } else square
-        }
-
-        _uiState.update { st ->
-            st.copy(
-                farmSquares = updatedSquares,
-                toastMessage = "Added ${animal.name} to pen!"
-            )
-        }
+        assignAnimalToSpecificTile(target, animal)
     }
 
     fun assignAllAnimals(animal: Animal) {
@@ -543,36 +593,43 @@ class GameViewModel : ViewModel() {
             return
         }
 
-        var addedCount = 0
-        val updatedSquares = state.farmSquares.map { square ->
-            val updatedTiles = square.tiles.map { row ->
-                row.map { tile ->
-                    val struct = tile.structure
-                    if (struct is TileStructure.AnimalPen && struct.animal == null) {
-                        addedCount++
-                        tile.copy(structure = TileStructure.AnimalPen(animal = animal, produceProgressSec = 0f))
-                    } else tile
-                }
-            }
-            square.copy(tiles = updatedTiles)
-        }
-
-        if (addedCount == 0) {
+        val emptyPensCount = getEmptyAnimalPensCount()
+        if (emptyPensCount == 0) {
             showToast("No empty animal pens available!")
             return
         }
 
+        if (!state.player.canAfford(animal.buyCost)) {
+            showToast("Not enough coins! ${animal.name} costs ${animal.buyCost} 🪙 each.")
+            return
+        }
+
+        var remainingCoins = state.player.coins
+        var addedCount = 0
+        val updatedTiles = state.farmGrid.tiles.map { row ->
+            row.map { tile ->
+                val struct = tile.structure
+                if (struct is TileStructure.AnimalPen && struct.animal == null && remainingCoins >= animal.buyCost) {
+                    remainingCoins -= animal.buyCost
+                    addedCount++
+                    tile.copy(structure = TileStructure.AnimalPen(animal = animal, produceProgressSec = 0f))
+                } else tile
+            }
+        }
+
+        val totalCost = addedCount * animal.buyCost
         _uiState.update { st ->
             st.copy(
-                farmSquares = updatedSquares,
-                toastMessage = "Added $addedCount x ${animal.name} to all empty pens!"
+                player = st.player.spendCoins(totalCost),
+                farmGrid = st.farmGrid.copy(tiles = updatedTiles),
+                toastMessage = "Bought $addedCount x ${animal.name} (-$totalCost 🪙)!"
             )
         }
     }
 
     fun harvestAllReady() {
         val state = _uiState.value
-        val readyTiles = state.farmSquares.flatMap { it.tiles.flatten() }.filter { tile ->
+        val readyTiles = state.farmGrid.allTiles().filter { tile ->
             when (val struct = tile.structure) {
                 is TileStructure.CropPlot -> struct.isReadyForHarvest
                 is TileStructure.AnimalPen -> struct.isReadyForHarvest
@@ -585,51 +642,53 @@ class GameViewModel : ViewModel() {
             return
         }
 
+        if (state.silo.maxCapacity <= 0) {
+            showToast("Build a Silo first to store harvested items!")
+            return
+        }
+
         var currentSilo = state.silo
         var currentPlayer = state.player
         var harvestedCount = 0
 
-        val updatedSquares = state.farmSquares.map { square ->
-            val newTiles = square.tiles.map { row ->
-                row.map { tile ->
-                    when (val struct = tile.structure) {
-                        is TileStructure.CropPlot -> {
-                            val crop = struct.crop
-                            if (crop != null && struct.isReadyForHarvest) {
-                                if (currentSilo.canStore(1)) {
-                                    currentSilo = currentSilo.addItem(crop.id, 1)
-                                    currentPlayer = currentPlayer.addXp(crop.xpReward)
-                                    harvestedCount++
-                                    tile.copy(structure = TileStructure.CropPlot(crop = null, growthProgressSec = 0f))
-                                } else tile
+        val updatedTiles = state.farmGrid.tiles.map { row ->
+            row.map { tile ->
+                when (val struct = tile.structure) {
+                    is TileStructure.CropPlot -> {
+                        val crop = struct.crop
+                        if (crop != null && struct.isReadyForHarvest) {
+                            if (currentSilo.canStore(1)) {
+                                currentSilo = currentSilo.addItem(crop.id, 1)
+                                currentPlayer = currentPlayer.addXp(crop.xpReward)
+                                harvestedCount++
+                                tile.copy(structure = TileStructure.CropPlot(crop = null, growthProgressSec = 0f, isWatered = struct.isWatered))
                             } else tile
-                        }
-                        is TileStructure.AnimalPen -> {
-                            val animal = struct.animal
-                            if (animal != null && struct.isReadyForHarvest) {
-                                if (currentSilo.canStore(1)) {
-                                    currentSilo = currentSilo.addItem(animal.id, 1)
-                                    currentPlayer = currentPlayer.addXp(animal.xpReward)
-                                    harvestedCount++
-                                    tile.copy(structure = struct.copy(produceProgressSec = 0f))
-                                } else tile
-                            } else tile
-                        }
-                        else -> tile
+                        } else tile
                     }
+                    is TileStructure.AnimalPen -> {
+                        val animal = struct.animal
+                        if (animal != null && struct.isReadyForHarvest) {
+                            if (currentSilo.canStore(1)) {
+                                currentSilo = currentSilo.addItem(animal.id, 1)
+                                currentPlayer = currentPlayer.addXp(animal.xpReward)
+                                harvestedCount++
+                                tile.copy(structure = struct.copy(produceProgressSec = 0f))
+                            } else tile
+                        } else tile
+                    }
+                    else -> tile
                 }
             }
-            square.copy(tiles = newTiles)
         }
 
         if (harvestedCount == 0 && !currentSilo.canStore(1)) {
-            showToast("Silo is full! Upgrade Silo or sell items first.")
+            showToast("Silo is full! Upgrade a Silo, build another Silo, or sell items.")
             return
         }
 
         _uiState.update {
             it.copy(
-                farmSquares = updatedSquares,
+                farmGrid = it.farmGrid.copy(tiles = updatedTiles),
                 silo = currentSilo,
                 player = currentPlayer,
                 toastMessage = "Harvested $harvestedCount item(s) into Silo!"
@@ -646,37 +705,27 @@ class GameViewModel : ViewModel() {
                     showToast("${crop.name} is still growing!")
                     return
                 }
-
+                if (state.silo.maxCapacity <= 0) {
+                    showToast("Build a Silo first to store harvested items!")
+                    return
+                }
                 if (!state.silo.canStore(1)) {
-                    showToast("Silo is full! Upgrade Silo or sell items first.")
+                    showToast("Silo is full! Upgrade a Silo, build another Silo, or sell items.")
                     return
                 }
 
                 val newSilo = state.silo.addItem(crop.id, 1)
                 val newPlayer = state.player.addXp(crop.xpReward)
-
-                val updatedSquares = state.farmSquares.map { square ->
-                    if (square.direction.index == tile.squareIndex) {
-                        val newTiles = square.tiles.map { row ->
-                            row.map { t ->
-                                if (t.x == tile.x && t.y == tile.y) {
-                                    t.copy(structure = TileStructure.CropPlot(crop = null, growthProgressSec = 0f))
-                                } else t
-                            }
-                        }
-                        square.copy(tiles = newTiles)
-                    } else square
+                val updatedGrid = state.farmGrid.updateTile(tile.x, tile.y) { t ->
+                    t.copy(structure = TileStructure.CropPlot(crop = null, growthProgressSec = 0f, isWatered = struct.isWatered))
                 }
-
-                val updatedSelected = updatedSquares.firstOrNull { it.direction.index == tile.squareIndex }
-                    ?.tiles?.getOrNull(tile.y)?.getOrNull(tile.x)
 
                 _uiState.update {
                     it.copy(
-                        farmSquares = updatedSquares,
+                        farmGrid = updatedGrid,
                         silo = newSilo,
                         player = newPlayer,
-                        selectedTile = updatedSelected,
+                        selectedTile = updatedGrid.getTile(tile.x, tile.y),
                         toastMessage = "Harvested ${crop.name}! Stored in Silo."
                     )
                 }
@@ -687,42 +736,63 @@ class GameViewModel : ViewModel() {
                     showToast("${animal.name} hasn't produced yet!")
                     return
                 }
-
+                if (state.silo.maxCapacity <= 0) {
+                    showToast("Build a Silo first to store harvested items!")
+                    return
+                }
                 if (!state.silo.canStore(1)) {
-                    showToast("Silo is full! Upgrade Silo or sell items first.")
+                    showToast("Silo is full! Upgrade a Silo, build another Silo, or sell items.")
                     return
                 }
 
                 val newSilo = state.silo.addItem(animal.id, 1)
                 val newPlayer = state.player.addXp(animal.xpReward)
-
-                val updatedSquares = state.farmSquares.map { square ->
-                    if (square.direction.index == tile.squareIndex) {
-                        val newTiles = square.tiles.map { row ->
-                            row.map { t ->
-                                if (t.x == tile.x && t.y == tile.y) {
-                                    t.copy(structure = struct.copy(produceProgressSec = 0f))
-                                } else t
-                            }
-                        }
-                        square.copy(tiles = newTiles)
-                    } else square
+                val updatedGrid = state.farmGrid.updateTile(tile.x, tile.y) { t ->
+                    t.copy(structure = struct.copy(produceProgressSec = 0f))
                 }
-
-                val updatedSelected = updatedSquares.firstOrNull { it.direction.index == tile.squareIndex }
-                    ?.tiles?.getOrNull(tile.y)?.getOrNull(tile.x)
 
                 _uiState.update {
                     it.copy(
-                        farmSquares = updatedSquares,
+                        farmGrid = updatedGrid,
                         silo = newSilo,
                         player = newPlayer,
-                        selectedTile = updatedSelected,
+                        selectedTile = updatedGrid.getTile(tile.x, tile.y),
                         toastMessage = "Harvested ${animal.productName}! Stored in Silo."
                     )
                 }
             }
             else -> {}
+        }
+    }
+
+    fun upgradeSiloAt(x: Int, y: Int) {
+        val state = _uiState.value
+        val tile = state.farmGrid.getTile(x, y) ?: return
+        val siloStruct = tile.structure as? TileStructure.SiloBuilding ?: return
+
+        if (siloStruct.isMaxLevel) {
+            showToast("This Silo is already at Max Level (${SiloConfig.MAX_LEVEL})!")
+            return
+        }
+
+        val cost = siloStruct.upgradeCost ?: return
+        if (!state.player.canAfford(cost)) {
+            showToast("Need $cost coins to upgrade Silo to Level ${siloStruct.level + 1}!")
+            return
+        }
+
+        val upgradedSilo = siloStruct.copy(level = siloStruct.level + 1)
+        val updatedGrid = state.farmGrid.updateTile(x, y) { it.copy(structure = upgradedSilo) }
+        val updatedTotalSilo = state.silo.withCapacity(updatedGrid.totalSiloCapacity())
+
+        _uiState.update {
+            it.copy(
+                player = it.player.spendCoins(cost),
+                farmGrid = updatedGrid,
+                silo = updatedTotalSilo,
+                selectedTile = updatedGrid.getTile(x, y),
+                toastMessage = "Upgraded Silo to Level ${upgradedSilo.level}/${SiloConfig.MAX_LEVEL} (Total Capacity: ${updatedTotalSilo.maxCapacity})!"
+            )
         }
     }
 
@@ -741,26 +811,31 @@ class GameViewModel : ViewModel() {
     fun confirmDemolish() {
         val state = _uiState.value
         val target = state.demolishTargetTile ?: return
-        val refundAmount = FarmGridConfig.getDemolishRefund(target.structure)
 
-        val newPlayer = state.player.addCoins(refundAmount)
-        val updatedSquares = state.farmSquares.map { square ->
-            if (square.direction.index == target.squareIndex) {
-                val updatedTiles = square.tiles.map { row ->
-                    row.map { tile ->
-                        if (tile.x == target.x && tile.y == target.y) {
-                            tile.copy(structure = TileStructure.Empty)
-                        } else tile
-                    }
-                }
-                square.copy(tiles = updatedTiles)
-            } else square
+        val updatedGrid = FarmGridConfig.refreshWateredState(
+            state.farmGrid.updateTile(target.x, target.y) { it.copy(structure = TileStructure.Empty) }
+        )
+
+        val remainingCapacity = updatedGrid.totalSiloCapacity()
+        if (target.structure is TileStructure.SiloBuilding && remainingCapacity < state.silo.totalItems) {
+            _uiState.update {
+                it.copy(
+                    demolishTargetTile = null,
+                    toastMessage = "Sell stored items first! Remaining Silo capacity ($remainingCapacity) is below stored items (${state.silo.totalItems})."
+                )
+            }
+            return
         }
+
+        val refundAmount = FarmGridConfig.getDemolishRefund(target.structure)
+        val newPlayer = state.player.addCoins(refundAmount)
+        val updatedSilo = state.silo.withCapacity(remainingCapacity)
 
         _uiState.update {
             it.copy(
                 player = newPlayer,
-                farmSquares = updatedSquares,
+                farmGrid = updatedGrid,
+                silo = updatedSilo,
                 demolishTargetTile = null,
                 activePlacement = null,
                 toastMessage = "Demolished structure! Refunded $refundAmount coins (50%)."
@@ -831,135 +906,9 @@ class GameViewModel : ViewModel() {
         val defaultState = LocalSaveBackupManager.createDefaultInitialState().copy(
             isLocalResetConfirmOpen = false,
             isBackupDialogOpen = false,
-            toastMessage = "Local farm has been reset to default start!"
+            toastMessage = "Local farm has been reset to a blank starter farm!"
         )
         _uiState.value = defaultState
-    }
-
-    fun buildStructure(buildingType: BuildingType) {
-        val state = _uiState.value
-        val selected = state.selectedTile
-
-        if (buildingType == BuildingType.DEMOLISH) {
-            val target = selected ?: run {
-                enterPlacementMode(PlacementSelection.Demolish)
-                return
-            }
-            openDemolishConfirm(target)
-            return
-        }
-
-        if (buildingType == BuildingType.FARM_EXPANSION) {
-            expandFarmSquare()
-            return
-        }
-
-        if (buildingType == BuildingType.SILO) {
-            upgradeSilo()
-            return
-        }
-
-        if (selected == null) {
-            enterPlacementMode(PlacementSelection.Build(buildingType))
-            return
-        }
-
-        if (selected.structure !is TileStructure.Empty) {
-            showToast("Tile already has a building!")
-            return
-        }
-
-        if (!state.player.canAfford(buildingType.cost)) {
-            showToast("Not enough coins! Cost: ${buildingType.cost}")
-            return
-        }
-
-        val newStructure: TileStructure = when (buildingType) {
-            BuildingType.CROP_PLOT -> TileStructure.CropPlot()
-            BuildingType.ANIMAL_PEN -> TileStructure.AnimalPen()
-            BuildingType.SPRINKLER -> TileStructure.Sprinkler()
-            BuildingType.SILO -> TileStructure.SiloBuilding
-            BuildingType.FARM_EXPANSION, BuildingType.DEMOLISH -> TileStructure.Empty
-        }
-
-        val newPlayer = state.player.spendCoins(buildingType.cost)
-        val updatedSquares = state.farmSquares.map { square ->
-            if (square.direction.index == selected.squareIndex) {
-                val newTiles = square.tiles.map { row ->
-                    row.map { t ->
-                        if (t.x == selected.x && t.y == selected.y) {
-                            t.copy(structure = newStructure)
-                        } else t
-                    }
-                }
-                square.copy(tiles = newTiles)
-            } else square
-        }
-
-        val updatedSelected = updatedSquares.firstOrNull { it.direction.index == selected.squareIndex }
-            ?.tiles?.getOrNull(selected.y)?.getOrNull(selected.x)
-
-        _uiState.update {
-            it.copy(
-                player = newPlayer,
-                farmSquares = updatedSquares,
-                selectedTile = updatedSelected,
-                isBuildMenuOpen = false,
-                toastMessage = "Built ${buildingType.displayName}!"
-            )
-        }
-    }
-
-    fun upgradeSilo() {
-        val state = _uiState.value
-        val cost = state.silo.upgradeCost
-
-        if (!state.player.canAfford(cost)) {
-            showToast("Need $cost coins for Silo Upgrade!")
-            return
-        }
-
-        val newPlayer = state.player.spendCoins(cost)
-        val newSilo = state.silo.upgrade()
-
-        _uiState.update {
-            it.copy(
-                player = newPlayer,
-                silo = newSilo,
-                isBuildMenuOpen = false,
-                toastMessage = "Silo upgraded to Level ${newSilo.level} (Capacity: ${newSilo.maxCapacity})!"
-            )
-        }
-    }
-
-    fun expandFarmSquare() {
-        val state = _uiState.value
-        val currentSquares = state.farmSquares
-        val unlockedIndices = currentSquares.map { it.direction.index }.toSet()
-
-        val nextDirection = SquareDirection.entries.firstOrNull { it.index !in unlockedIndices }
-        if (nextDirection == null) {
-            showToast("All farm squares are already unlocked!")
-            return
-        }
-
-        val cost = FarmGridConfig.getExpansionCost(currentSquares.size)
-        if (!state.player.canAfford(cost)) {
-            showToast("Need $cost coins to unlock ${nextDirection.label}!")
-            return
-        }
-
-        val newSquare = FarmGridConfig.createDefaultSquare(nextDirection)
-        val newPlayer = state.player.spendCoins(cost)
-
-        _uiState.update {
-            it.copy(
-                player = newPlayer,
-                farmSquares = currentSquares + newSquare,
-                isBuildMenuOpen = false,
-                toastMessage = "Unlocked ${nextDirection.label} (5x5 grid)!"
-            )
-        }
     }
 
     fun sellSiloItem(itemId: String, quantityToSell: Int = 1) {
@@ -1040,7 +989,7 @@ class GameViewModel : ViewModel() {
         val player = state.player
         val reqs = PrestigeRequirements.forTier(player.tier)
 
-        if (!reqs.isMet(player, state.farmSquares.size)) {
+        if (!reqs.isMet(player, state.farmGrid.expansionLevel)) {
             showToast("Requirements not met for Tier ${player.tier + 1}!")
             return
         }
@@ -1063,7 +1012,7 @@ class GameViewModel : ViewModel() {
 
         val state = _uiState.value
         val result = OfflineProgressManager.processOfflineTime(
-            initialSquares = state.farmSquares,
+            initialFarmGrid = state.farmGrid,
             initialSeason = state.season,
             initialSeasonTimerSec = state.seasonTimerSeconds,
             initialBonusCrops = state.seasonalBonusCrops,
@@ -1074,7 +1023,7 @@ class GameViewModel : ViewModel() {
 
         _uiState.update {
             it.copy(
-                farmSquares = result.finalSquares,
+                farmGrid = result.finalFarmGrid,
                 season = result.finalSeason,
                 seasonTimerSeconds = result.finalSeasonTimerSec,
                 seasonalBonusCrops = result.finalBonusCrops,

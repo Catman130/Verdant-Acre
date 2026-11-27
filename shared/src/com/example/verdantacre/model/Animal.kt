@@ -9,7 +9,8 @@ data class Animal(
     val produceTimeSeconds: Int,
     val productName: String,
     val baseSellPrice: Int,
-    val icon: String
+    val icon: String,
+    val buyCost: Long = (baseSellPrice * 5L).coerceAtLeast(50L)
 ) {
     val xpReward: Int get() = (baseSellPrice * 0.4).toInt().coerceAtLeast(1)
 }

@@ -1,11 +1,14 @@
 package com.example.verdantacre
 
+import com.example.verdantacre.game.BuildingType
 import com.example.verdantacre.game.GameState
 import com.example.verdantacre.game.LocalSaveBackupManager
 import com.example.verdantacre.game.OfflineProgressManager
 import com.example.verdantacre.model.*
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class FarmingGameTest {
@@ -47,17 +50,151 @@ class FarmingGameTest {
     }
 
     @Test
-    fun testSiloStorageAndUpgrades() {
-        var silo = Silo(level = 1, maxCapacity = 50)
-        assertEquals(50, silo.maxCapacity)
+    fun testBlankStarterFarmAndStartingBudget() {
+        val starterState = LocalSaveBackupManager.createDefaultInitialState()
+        assertEquals(FarmGridConfig.INITIAL_SIZE, starterState.farmGrid.size)
+        assertEquals(0, starterState.farmGrid.expansionLevel)
+        assertEquals(25, starterState.farmGrid.totalTiles)
+        assertTrue(starterState.farmGrid.allTiles().all { it.structure is TileStructure.Empty })
+        assertEquals(0, starterState.farmGrid.totalSiloCapacity())
+        assertEquals(0, starterState.silo.maxCapacity)
+        assertEquals(FarmGridConfig.STARTING_COINS, starterState.player.coins)
 
+        // Starter coins should buy 1 Silo, 4 Crop Plots, 1 Sprinkler, 2 Animal Pens,
+        // plus 2 Chickens and 4 Wheat seeds with spare coins left over
+        val wheat = CropCatalog.getCropById("wheat")!!
+        val chicken = AnimalCatalog.getAnimalById("chicken")!!
+        assertEquals(5L, wheat.seedCost)
+        assertEquals(75L, chicken.buyCost)
+
+        val starterBuildCost = BuildingType.SILO.cost +
+                (4 * BuildingType.CROP_PLOT.cost) +
+                BuildingType.SPRINKLER.cost +
+                (2 * BuildingType.ANIMAL_PEN.cost)
+        val starterItemsCost = (2 * chicken.buyCost) + (4 * wheat.seedCost)
+        val totalStarterPlanCost = starterBuildCost + starterItemsCost
+
+        assertEquals(1200L, starterBuildCost)
+        assertEquals(170L, starterItemsCost)
+        assertTrue(
+            starterState.player.coins > totalStarterPlanCost,
+            "Starting coins (${starterState.player.coins}) should exceed starter setup cost ($totalStarterPlanCost)"
+        )
+    }
+
+    @Test
+    fun testSiloStorageAndPlaceableSiloLevels() {
+        // 3 total Silo upgrade levels: Lv 1 (50), Lv 2 (100), Lv 3 (150)
+        val lv1 = TileStructure.SiloBuilding(level = 1)
+        assertEquals(50, lv1.capacity)
+        assertEquals(350L, lv1.upgradeCost)
+        assertFalse(lv1.isMaxLevel)
+
+        val lv2 = TileStructure.SiloBuilding(level = 2)
+        assertEquals(100, lv2.capacity)
+        assertEquals(700L, lv2.upgradeCost)
+        assertFalse(lv2.isMaxLevel)
+
+        val lv3 = TileStructure.SiloBuilding(level = 3)
+        assertEquals(150, lv3.capacity)
+        assertNull(lv3.upgradeCost)
+        assertTrue(lv3.isMaxLevel)
+
+        // Multiple placed silos sum their capacities
+        var grid = FarmGridConfig.createBlankFarm()
+        grid = grid.updateTile(0, 0) { it.copy(structure = lv1) }
+        grid = grid.updateTile(1, 0) { it.copy(structure = lv2) }
+        assertEquals(150, grid.totalSiloCapacity())
+        assertEquals(2, grid.siloTiles().size)
+
+        var silo = Silo(maxCapacity = grid.totalSiloCapacity())
         silo = silo.addItem("wheat", 30)
         assertEquals(30, silo.totalItems)
-        assertEquals(20, silo.remainingCapacity)
+        assertEquals(120, silo.remainingCapacity)
 
-        silo = silo.upgrade()
-        assertEquals(2, silo.level)
-        assertEquals(100, silo.maxCapacity)
+        // Upgrading silo 1 to Lv 3 increases total capacity by +100 (50 -> 150)
+        grid = grid.updateTile(0, 0) { it.copy(structure = lv3) }
+        silo = silo.withCapacity(grid.totalSiloCapacity())
+        assertEquals(250, silo.maxCapacity)
+        assertEquals(220, silo.remainingCapacity)
+    }
+
+    @Test
+    fun testOmnidirectionalFarmExpansion() {
+        val wheat = CropCatalog.getCropById("wheat")!!
+        val chicken = AnimalCatalog.getAnimalById("chicken")!!
+
+        var grid = FarmGridConfig.createBlankFarm()
+            .updateTile(0, 0) { it.copy(structure = TileStructure.SiloBuilding(level = 2)) }
+            .updateTile(2, 2) { it.copy(structure = TileStructure.CropPlot(crop = wheat, growthProgressSec = 3.5f)) }
+            .updateTile(4, 4) { it.copy(structure = TileStructure.AnimalPen(animal = chicken, produceProgressSec = 4.0f)) }
+
+        assertEquals(5, grid.size)
+        assertEquals(0, grid.expansionLevel)
+        assertEquals(500L, grid.nextExpansionCost)
+
+        // Expand 5x5 -> 7x7: every existing tile shifts (x, y) -> (x + 1, y + 1)
+        grid = grid.expand()
+        assertEquals(7, grid.size)
+        assertEquals(1, grid.expansionLevel)
+        assertEquals(1000L, grid.nextExpansionCost)
+
+        assertEquals(TileStructure.SiloBuilding(level = 2), grid.getTile(1, 1)?.structure)
+        val shiftedCrop = grid.getTile(3, 3)?.structure as TileStructure.CropPlot
+        assertEquals("wheat", shiftedCrop.crop?.id)
+        assertEquals(3.5f, shiftedCrop.growthProgressSec)
+        val shiftedPen = grid.getTile(5, 5)?.structure as TileStructure.AnimalPen
+        assertEquals("chicken", shiftedPen.animal?.id)
+        assertEquals(4.0f, shiftedPen.produceProgressSec)
+
+        // Outer ring in all 4 directions should be Empty
+        for (i in 0 until grid.size) {
+            assertEquals(TileStructure.Empty, grid.getTile(i, 0)?.structure)
+            assertEquals(TileStructure.Empty, grid.getTile(i, grid.size - 1)?.structure)
+            assertEquals(TileStructure.Empty, grid.getTile(0, i)?.structure)
+            assertEquals(TileStructure.Empty, grid.getTile(grid.size - 1, i)?.structure)
+        }
+
+        // Expand up to MAX_EXPANSION_LEVEL (5 -> 15x15) and verify cap
+        repeat(10) { grid = grid.expand() }
+        assertEquals(FarmGridConfig.MAX_EXPANSION_LEVEL, grid.expansionLevel)
+        assertEquals(15, grid.size)
+        assertFalse(grid.canExpand)
+    }
+
+    @Test
+    fun testMoveAndSwapTilesPreservesStateAndRefreshesWatering() {
+        val wheat = CropCatalog.getCropById("wheat")!!
+        val chicken = AnimalCatalog.getAnimalById("chicken")!!
+
+        var grid = FarmGridConfig.createBlankFarm()
+            .updateTile(1, 1) { it.copy(structure = TileStructure.Sprinkler(range = 1)) }
+            .updateTile(1, 2) { it.copy(structure = TileStructure.CropPlot(crop = wheat, growthProgressSec = 2.5f)) }
+            .updateTile(4, 4) { it.copy(structure = TileStructure.AnimalPen(animal = chicken, produceProgressSec = 7.0f)) }
+
+        grid = FarmGridConfig.refreshWateredState(grid)
+        assertTrue((grid.getTile(1, 2)?.structure as TileStructure.CropPlot).isWatered)
+
+        // Move crop plot out of sprinkler range to empty tile (4, 0)
+        grid = FarmGridConfig.refreshWateredState(grid.swapTiles(1, 2, 4, 0))
+        assertEquals(TileStructure.Empty, grid.getTile(1, 2)?.structure)
+        val movedCrop = grid.getTile(4, 0)?.structure as TileStructure.CropPlot
+        assertEquals("wheat", movedCrop.crop?.id)
+        assertEquals(2.5f, movedCrop.growthProgressSec)
+        assertFalse(movedCrop.isWatered, "Crop moved away from sprinkler should no longer be watered")
+
+        // Swap moved crop plot with occupied animal pen at (4, 4), then move sprinkler next to (4, 4)
+        grid = FarmGridConfig.refreshWateredState(grid.swapTiles(4, 0, 4, 4))
+        val swappedPen = grid.getTile(4, 0)?.structure as TileStructure.AnimalPen
+        assertEquals("chicken", swappedPen.animal?.id)
+        assertEquals(7.0f, swappedPen.produceProgressSec)
+        val swappedCrop = grid.getTile(4, 4)?.structure as TileStructure.CropPlot
+        assertEquals("wheat", swappedCrop.crop?.id)
+        assertEquals(2.5f, swappedCrop.growthProgressSec)
+
+        // Move sprinkler next to (4, 4) -> crop becomes watered again
+        grid = FarmGridConfig.refreshWateredState(grid.swapTiles(1, 1, 3, 4))
+        assertTrue((grid.getTile(4, 4)?.structure as TileStructure.CropPlot).isWatered)
     }
 
     @Test
@@ -72,12 +209,14 @@ class FarmingGameTest {
 
     @Test
     fun testOfflineSimulation() {
-        val squares = listOf(FarmGridConfig.createDefaultSquare(SquareDirection.CENTER))
-        val initialSilo = Silo()
+        val wheat = CropCatalog.getCropById("wheat")!!
+        val grid = FarmGridConfig.createBlankFarm()
+            .updateTile(1, 1) { it.copy(structure = TileStructure.CropPlot(crop = wheat, growthProgressSec = 0f)) }
+        val initialSilo = Silo(maxCapacity = 50)
 
         // Simulate 600 seconds (10 minutes = 2 seasons passed)
         val result = OfflineProgressManager.processOfflineTime(
-            initialSquares = squares,
+            initialFarmGrid = grid,
             initialSeason = Season.SPRING,
             initialSeasonTimerSec = 300,
             initialBonusCrops = emptySet(),
@@ -87,6 +226,8 @@ class FarmingGameTest {
 
         assertEquals(600, result.elapsedSeconds)
         assertEquals(2, result.seasonsPassed)
+        val grownCrop = result.finalFarmGrid.getTile(1, 1)?.structure as TileStructure.CropPlot
+        assertTrue(grownCrop.isReadyForHarvest)
     }
 
     @Test
@@ -105,15 +246,19 @@ class FarmingGameTest {
         val reqsTier0 = PrestigeRequirements.forTier(0)
         assertEquals(2500L, reqsTier0.requiredGold)
         assertEquals(50, reqsTier0.requiredCropsSold)
-        assertEquals(2, reqsTier0.requiredFarmSquares)
+        assertEquals(1, reqsTier0.requiredExpansionLevel)
+        assertEquals(7, reqsTier0.requiredFarmSize)
         assertEquals(10, reqsTier0.requiredPlayerLevel)
 
         var player = Player(coins = 1000, xp = 0, level = 10, tier = 0, totalCropsSold = 30)
-        assertTrue(!reqsTier0.isMet(player, farmSquareCount = 1), "Should not meet requirements with insufficient gold, crops sold, & farm size")
+        assertFalse(
+            reqsTier0.isMet(player, farmExpansionLevel = 0),
+            "Should not meet requirements with insufficient gold, crops sold, & farm expansion"
+        )
 
         // Fulfill all requirements
         player = player.copy(coins = 3000, totalCropsSold = 60)
-        assertTrue(reqsTier0.isMet(player, farmSquareCount = 2), "Should meet requirements for Tier 1")
+        assertTrue(reqsTier0.isMet(player, farmExpansionLevel = 1), "Should meet requirements for Tier 1")
 
         // Perform Tier Level Up
         val upgradedPlayer = player.levelUpTier(reqsTier0.requiredGold)
@@ -149,7 +294,7 @@ class FarmingGameTest {
 
         // Remove remaining 15 items
         silo = silo.removeItem("wheat", 15)
-        assertEquals(null, silo.storage["wheat"])
+        assertNull(silo.storage["wheat"])
     }
 
     @Test
@@ -177,26 +322,30 @@ class FarmingGameTest {
 
     @Test
     fun testBatchPlantAllAndHarvestAll() {
-        val square = FarmGridConfig.createDefaultSquare(SquareDirection.CENTER)
+        var grid = FarmGridConfig.createBlankFarm()
+            .updateTile(0, 0) { it.copy(structure = TileStructure.CropPlot()) }
+            .updateTile(0, 1) { it.copy(structure = TileStructure.CropPlot()) }
+            .updateTile(1, 0) { it.copy(structure = TileStructure.CropPlot()) }
+            .updateTile(1, 1) { it.copy(structure = TileStructure.CropPlot()) }
 
-        // Count empty crop plots in default square
-        val emptyPlots = square.tiles.flatten().count { it.structure is TileStructure.CropPlot && (it.structure as TileStructure.CropPlot).crop == null }
-        assertTrue(emptyPlots > 0, "Default square should have empty crop plots")
+        val emptyPlots = grid.allTiles().count { (it.structure as? TileStructure.CropPlot)?.crop == null && it.structure is TileStructure.CropPlot }
+        assertEquals(4, emptyPlots)
 
         // Plant wheat in all empty plots
         val wheat = CropCatalog.getCropById("wheat")!!
-        val updatedTiles = square.tiles.map { row ->
+        val updatedTiles = grid.tiles.map { row ->
             row.map { tile ->
-                if (tile.structure is TileStructure.CropPlot && (tile.structure as TileStructure.CropPlot).crop == null) {
+                val struct = tile.structure
+                if (struct is TileStructure.CropPlot && struct.crop == null) {
                     tile.copy(structure = TileStructure.CropPlot(crop = wheat, growthProgressSec = wheat.growthTimeSeconds.toFloat()))
                 } else tile
             }
         }
-        val plantedSquare = square.copy(tiles = updatedTiles)
+        grid = grid.copy(tiles = updatedTiles)
 
         // Count ready crops
-        val readyCrops = plantedSquare.tiles.flatten().count { (it.structure as? TileStructure.CropPlot)?.isReadyForHarvest == true }
-        assertEquals(emptyPlots, readyCrops, "All planted crop plots should be ready for harvest")
+        val readyCrops = grid.allTiles().count { (it.structure as? TileStructure.CropPlot)?.isReadyForHarvest == true }
+        assertEquals(4, readyCrops, "All planted crop plots should be ready for harvest")
     }
 
     @Test
@@ -204,21 +353,26 @@ class FarmingGameTest {
         assertEquals(25L, FarmGridConfig.getDemolishRefund(TileStructure.CropPlot()))
         assertEquals(75L, FarmGridConfig.getDemolishRefund(TileStructure.AnimalPen()))
         assertEquals(150L, FarmGridConfig.getDemolishRefund(TileStructure.Sprinkler()))
-        assertEquals(200L, FarmGridConfig.getDemolishRefund(TileStructure.SiloBuilding))
+        assertEquals(200L, FarmGridConfig.getDemolishRefund(TileStructure.SiloBuilding(level = 1)))
+        assertEquals(375L, FarmGridConfig.getDemolishRefund(TileStructure.SiloBuilding(level = 2)))
+        assertEquals(725L, FarmGridConfig.getDemolishRefund(TileStructure.SiloBuilding(level = 3)))
         assertEquals(0L, FarmGridConfig.getDemolishRefund(TileStructure.Empty))
     }
 
     @Test
     fun testLocalSaveBackupExportAndImport() {
+        val grid = FarmGridConfig.createBlankFarm()
+            .updateTile(2, 2) { it.copy(structure = TileStructure.SiloBuilding(level = 2)) }
         val originalState = GameState(
             player = Player(coins = 3500, xp = 400, level = 5, tier = 1, totalCropsSold = 80),
+            farmGrid = grid,
             season = Season.SUMMER,
-            silo = Silo(level = 2, maxCapacity = 100, storage = mapOf("wheat" to 30, "corn" to 12))
+            silo = Silo(maxCapacity = grid.totalSiloCapacity(), storage = mapOf("wheat" to 30, "corn" to 12))
         )
 
         // Export backup payload
         val payload = LocalSaveBackupManager.exportBackupPayload(originalState)
-        assertTrue(payload.startsWith("VERDANT_ACRE_BACKUP"), "Payload should start with backup header")
+        assertTrue(payload.startsWith("VERDANT_ACRE_BACKUP_V3"), "Payload should start with V3 backup header")
 
         // Import backup payload
         val importResult = LocalSaveBackupManager.importSaveFromPayload(payload)
@@ -231,16 +385,20 @@ class FarmingGameTest {
         assertEquals(1, restoredState.player.tier)
         assertEquals(80, restoredState.player.totalCropsSold)
         assertEquals(Season.SUMMER, restoredState.season)
+        assertEquals(100, restoredState.silo.maxCapacity)
         assertEquals(30, restoredState.silo.storage["wheat"])
         assertEquals(12, restoredState.silo.storage["corn"])
     }
 
     @Test
     fun testLocalSaveBackupFilePersistence() {
+        val grid = FarmGridConfig.createBlankFarm()
+            .updateTile(0, 0) { it.copy(structure = TileStructure.SiloBuilding(level = 3)) }
         val originalState = GameState(
             player = Player(coins = 90_000, level = 20, tier = 2),
+            farmGrid = grid,
             season = Season.AUTUMN,
-            silo = Silo(level = 3, maxCapacity = 150, storage = mapOf("pumpkin" to 50))
+            silo = Silo(maxCapacity = grid.totalSiloCapacity(), storage = mapOf("pumpkin" to 50))
         )
 
         // Export save to file
@@ -255,102 +413,79 @@ class FarmingGameTest {
         assertEquals(20, restoredState.player.level)
         assertEquals(2, restoredState.player.tier)
         assertEquals(Season.AUTUMN, restoredState.season)
+        assertEquals(150, restoredState.silo.maxCapacity)
         assertEquals(50, restoredState.silo.storage["pumpkin"])
     }
 
     @Test
-    fun testBackupPreservesPlantedCropsAndGrowthState() {
+    fun testBackupPreservesExpandedFarmCropsSilosAndAnimals() {
         val wheat = CropCatalog.getCropById("wheat")!!
         val carrot = CropCatalog.getCropById("carrot")!!
         val pumpkin = CropCatalog.getCropById("pumpkin")!!
         val chicken = AnimalCatalog.getAnimalById("chicken")!!
 
-        val defaultCenter = FarmGridConfig.createDefaultSquare(SquareDirection.CENTER)
-        val centerTiles = defaultCenter.tiles.map { row ->
-            row.map { tile ->
-                when {
-                    // Partially grown watered wheat
-                    tile.x == 1 && tile.y == 1 -> tile.copy(
-                        structure = TileStructure.CropPlot(crop = wheat, growthProgressSec = 3.5f, isWatered = true)
-                    )
-                    // Fully grown (ready for harvest) unwatered carrot
-                    tile.x == 1 && tile.y == 2 -> tile.copy(
-                        structure = TileStructure.CropPlot(crop = carrot, growthProgressSec = carrot.growthTimeSeconds.toFloat(), isWatered = false)
-                    )
-                    // Sprinkler next to wheat
-                    tile.x == 0 && tile.y == 1 -> tile.copy(
-                        structure = TileStructure.Sprinkler(range = 1)
-                    )
-                    // Animal pen with partially progressed chicken
-                    tile.x == 0 && tile.y == 0 -> tile.copy(
-                        structure = TileStructure.AnimalPen(animal = chicken, produceProgressSec = 6.25f)
-                    )
-                    else -> tile
-                }
-            }
-        }
-        val centerSquare = defaultCenter.copy(tiles = centerTiles)
-
-        val defaultNorth = FarmGridConfig.createDefaultSquare(SquareDirection.NORTH)
-        val northTiles = defaultNorth.tiles.map { row ->
-            row.map { tile ->
-                if (tile.x == 2 && tile.y == 3) {
-                    tile.copy(structure = TileStructure.CropPlot(crop = pumpkin, growthProgressSec = 42.0f, isWatered = false))
-                } else {
-                    tile
-                }
-            }
-        }
-        val northSquare = defaultNorth.copy(tiles = northTiles)
+        // Expanded 7x7 farm with multiple silos, sprinkler, planted crops, and animal pen
+        val grid = FarmGridConfig.refreshWateredState(
+            FarmGridConfig.createBlankFarm()
+                .expand()
+                .updateTile(0, 1) { it.copy(structure = TileStructure.Sprinkler(range = 1)) }
+                .updateTile(1, 1) { it.copy(structure = TileStructure.CropPlot(crop = wheat, growthProgressSec = 3.5f)) }
+                .updateTile(1, 3) { it.copy(structure = TileStructure.CropPlot(crop = carrot, growthProgressSec = carrot.growthTimeSeconds.toFloat())) }
+                .updateTile(2, 1) { it.copy(structure = TileStructure.CropPlot()) }
+                .updateTile(0, 0) { it.copy(structure = TileStructure.AnimalPen(animal = chicken, produceProgressSec = 6.25f)) }
+                .updateTile(3, 3) { it.copy(structure = TileStructure.SiloBuilding(level = 2)) }
+                .updateTile(6, 6) { it.copy(structure = TileStructure.SiloBuilding(level = 3)) }
+                .updateTile(5, 6) { it.copy(structure = TileStructure.CropPlot(crop = pumpkin, growthProgressSec = 42.0f)) }
+        )
 
         val originalState = GameState(
             player = Player(coins = 1200, xp = 50, level = 10, tier = 0),
-            farmSquares = listOf(centerSquare, northSquare)
+            farmGrid = grid,
+            silo = Silo(maxCapacity = grid.totalSiloCapacity(), storage = mapOf("wheat" to 10))
         )
 
         val payload = LocalSaveBackupManager.exportBackupPayload(originalState)
-        assertTrue(payload.contains("FARM_SQUARES:CENTER,NORTH"))
+        assertTrue(payload.contains("FARM_SIZE:7"))
+        assertTrue(payload.contains("FARM_EXPANSION:1"))
         assertTrue(payload.contains("FARM_TILES:"))
 
         val restored = LocalSaveBackupManager.importSaveFromPayload(payload).getOrThrow()
-        assertEquals(2, restored.farmSquares.size)
-        assertEquals(listOf(SquareDirection.CENTER, SquareDirection.NORTH), restored.farmSquares.map { it.direction })
+        assertEquals(7, restored.farmGrid.size)
+        assertEquals(1, restored.farmGrid.expansionLevel)
+        assertEquals(250, restored.silo.maxCapacity) // Lv 2 (100) + Lv 3 (150)
 
-        val restoredCenter = restored.farmSquares[0]
-        val wheatPlot = restoredCenter.tiles[1][1].structure as TileStructure.CropPlot
+        val wheatPlot = restored.farmGrid.getTile(1, 1)?.structure as TileStructure.CropPlot
         assertEquals("wheat", wheatPlot.crop?.id)
         assertEquals(3.5f, wheatPlot.growthProgressSec)
-        assertEquals(true, wheatPlot.isWatered)
-        assertEquals(false, wheatPlot.isReadyForHarvest)
+        assertTrue(wheatPlot.isWatered)
+        assertFalse(wheatPlot.isReadyForHarvest)
 
-        val carrotPlot = restoredCenter.tiles[2][1].structure as TileStructure.CropPlot
+        val carrotPlot = restored.farmGrid.getTile(1, 3)?.structure as TileStructure.CropPlot
         assertEquals("carrot", carrotPlot.crop?.id)
         assertEquals(carrot.growthTimeSeconds.toFloat(), carrotPlot.growthProgressSec)
-        assertEquals(false, carrotPlot.isWatered)
-        assertEquals(true, carrotPlot.isReadyForHarvest)
+        assertFalse(carrotPlot.isWatered)
+        assertTrue(carrotPlot.isReadyForHarvest)
 
-        // Default unplanted crop plot should remain an empty CropPlot
-        val emptyPlot = restoredCenter.tiles[1][2].structure as TileStructure.CropPlot
-        assertEquals(null, emptyPlot.crop)
+        val emptyPlot = restored.farmGrid.getTile(2, 1)?.structure as TileStructure.CropPlot
+        assertNull(emptyPlot.crop)
 
-        // Sprinkler, Silo, and AnimalPen preserved
-        assertEquals(TileStructure.Sprinkler(range = 1), restoredCenter.tiles[1][0].structure)
-        assertEquals(TileStructure.SiloBuilding, restoredCenter.tiles[2][2].structure)
-        val animalPen = restoredCenter.tiles[0][0].structure as TileStructure.AnimalPen
+        assertEquals(TileStructure.Sprinkler(range = 1), restored.farmGrid.getTile(0, 1)?.structure)
+        assertEquals(TileStructure.SiloBuilding(level = 2), restored.farmGrid.getTile(3, 3)?.structure)
+        assertEquals(TileStructure.SiloBuilding(level = 3), restored.farmGrid.getTile(6, 6)?.structure)
+
+        val animalPen = restored.farmGrid.getTile(0, 0)?.structure as TileStructure.AnimalPen
         assertEquals("chicken", animalPen.animal?.id)
         assertEquals(6.25f, animalPen.produceProgressSec)
 
-        // Expanded NORTH square crop preserved
-        val restoredNorth = restored.farmSquares[1]
-        val pumpkinPlot = restoredNorth.tiles[3][2].structure as TileStructure.CropPlot
+        val pumpkinPlot = restored.farmGrid.getTile(5, 6)?.structure as TileStructure.CropPlot
         assertEquals("pumpkin", pumpkinPlot.crop?.id)
         assertEquals(42.0f, pumpkinPlot.growthProgressSec)
-        assertEquals(false, pumpkinPlot.isWatered)
+        assertFalse(pumpkinPlot.isWatered)
     }
 
     @Test
     fun testBackupBackwardCompatibilityAndClamping() {
-        // Legacy V1 payload without FARM_SQUARES or FARM_TILES
+        // Legacy V1 payload without FARM_TILES: restores center silo for stored items
         val legacyV1Payload = """
             VERDANT_ACRE_BACKUP_V1
             COINS:750
@@ -359,37 +494,37 @@ class FarmingGameTest {
             TIER:0
             CROPS_SOLD:5
             SEASON:WINTER
-            SILO_LEVEL:1
-            SILO_MAX:50
+            SILO_LEVEL:2
+            SILO_MAX:100
             SILO_STORAGE:wheat:4
             TIMESTAMP:1700000000000
         """.trimIndent()
 
         val legacyRestored = LocalSaveBackupManager.importSaveFromPayload(legacyV1Payload).getOrThrow()
         assertEquals(750L, legacyRestored.player.coins)
-        assertEquals(1, legacyRestored.farmSquares.size)
-        assertEquals(SquareDirection.CENTER, legacyRestored.farmSquares[0].direction)
-        assertEquals(TileStructure.SiloBuilding, legacyRestored.farmSquares[0].tiles[2][2].structure)
-        assertTrue(legacyRestored.farmSquares[0].tiles[1][1].structure is TileStructure.CropPlot)
+        assertEquals(5, legacyRestored.farmGrid.size)
+        assertEquals(TileStructure.SiloBuilding(level = 2), legacyRestored.farmGrid.getTile(2, 2)?.structure)
+        assertEquals(100, legacyRestored.silo.maxCapacity)
+        assertEquals(4, legacyRestored.silo.storage["wheat"])
 
-        // Payload with out-of-range growth progress and unknown crop ID
+        // Legacy V2 payload with out-of-range growth progress and unknown crop ID
         val edgePayload = """
             VERDANT_ACRE_BACKUP_V2
             COINS:500
             FARM_SQUARES:CENTER
-            FARM_TILES:0,1,1,CROP,wheat,999.0,1;0,1,2,CROP,wheat,-5.0,0;0,1,3,CROP,nonexistent_crop,3.0,0
+            FARM_TILES:0,0,1,SPRINKLER,1;0,1,1,CROP,wheat,999.0,1;0,1,2,CROP,wheat,-5.0,0;0,1,3,CROP,nonexistent_crop,3.0,0
         """.trimIndent()
 
         val edgeRestored = LocalSaveBackupManager.importSaveFromPayload(edgePayload).getOrThrow()
         val wheat = CropCatalog.getCropById("wheat")!!
-        val clampedHigh = edgeRestored.farmSquares[0].tiles[1][1].structure as TileStructure.CropPlot
+        val clampedHigh = edgeRestored.farmGrid.getTile(1, 1)?.structure as TileStructure.CropPlot
         assertEquals(wheat.growthTimeSeconds.toFloat(), clampedHigh.growthProgressSec)
-        assertEquals(true, clampedHigh.isWatered)
+        assertTrue(clampedHigh.isWatered)
 
-        val clampedLow = edgeRestored.farmSquares[0].tiles[2][1].structure as TileStructure.CropPlot
+        val clampedLow = edgeRestored.farmGrid.getTile(1, 2)?.structure as TileStructure.CropPlot
         assertEquals(0f, clampedLow.growthProgressSec)
 
-        val unknownCropPlot = edgeRestored.farmSquares[0].tiles[3][1].structure as TileStructure.CropPlot
-        assertEquals(null, unknownCropPlot.crop)
+        val unknownCropPlot = edgeRestored.farmGrid.getTile(1, 3)?.structure as TileStructure.CropPlot
+        assertNull(unknownCropPlot.crop)
     }
 }

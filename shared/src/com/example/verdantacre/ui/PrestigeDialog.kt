@@ -12,22 +12,23 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import com.example.verdantacre.model.FarmGrid
 import com.example.verdantacre.model.Player
 import com.example.verdantacre.model.PrestigeRequirements
 
 @Composable
 fun PrestigeDialog(
     player: Player,
-    farmSquareCount: Int,
+    farmGrid: FarmGrid,
     onDismiss: () -> Unit,
     onLevelUpTier: () -> Unit
 ) {
     val reqs = PrestigeRequirements.forTier(player.tier)
-    val isMet = reqs.isMet(player, farmSquareCount)
+    val isMet = reqs.isMet(player, farmGrid.expansionLevel)
 
     val goldRatio = (player.coins.toFloat() / reqs.requiredGold.toFloat()).coerceIn(0f, 1f)
     val cropsRatio = (player.totalCropsSold.toFloat() / reqs.requiredCropsSold.toFloat()).coerceIn(0f, 1f)
-    val farmRatio = (farmSquareCount.toFloat() / reqs.requiredFarmSquares.toFloat()).coerceIn(0f, 1f)
+    val farmRatio = (farmGrid.expansionLevel.toFloat() / reqs.requiredExpansionLevel.toFloat()).coerceIn(0f, 1f)
     val levelRatio = (player.level.toFloat() / reqs.requiredPlayerLevel.toFloat()).coerceIn(0f, 1f)
 
     Dialog(onDismissRequest = onDismiss) {
@@ -136,11 +137,11 @@ fun PrestigeDialog(
 
                 // Requirement 4: Farm Size
                 RequirementRow(
-                    label = "🚜 Farm Size (Plots)",
-                    current = "$farmSquareCount",
-                    required = "${reqs.requiredFarmSquares}",
+                    label = "🚜 Farm Size",
+                    current = "${farmGrid.size}×${farmGrid.size}",
+                    required = "${reqs.requiredFarmSize}×${reqs.requiredFarmSize}",
                     progress = farmRatio,
-                    isFulfilled = farmSquareCount >= reqs.requiredFarmSquares
+                    isFulfilled = farmGrid.expansionLevel >= reqs.requiredExpansionLevel
                 )
 
                 Spacer(modifier = Modifier.height(20.dp))

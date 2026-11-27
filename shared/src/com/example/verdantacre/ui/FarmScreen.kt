@@ -3,9 +3,8 @@ package com.example.verdantacre.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -13,7 +12,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -21,11 +24,14 @@ import androidx.compose.ui.unit.sp
 import com.example.verdantacre.game.BuildingType
 import com.example.verdantacre.game.GameViewModel
 import com.example.verdantacre.model.*
+import kotlin.math.roundToInt
 
 @Composable
 fun FarmScreen(viewModel: GameViewModel) {
     val state by viewModel.uiState.collectAsState()
     var isAnimalPickerOpen by remember { mutableStateOf(false) }
+
+    val moveSourceTile = (state.activePlacement as? PlacementSelection.Move)?.sourceTile
 
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
@@ -46,11 +52,20 @@ fun FarmScreen(viewModel: GameViewModel) {
                 emptyCropPlotsCount = viewModel.getEmptyCropPlotsCount(),
                 emptyAnimalPensCount = viewModel.getEmptyAnimalPensCount(),
                 readyHarvestCount = viewModel.getReadyHarvestItemsCount(),
+                isMoveActive = state.activePlacement is PlacementSelection.Move,
+                canExpand = state.farmGrid.canExpand,
                 onPlantClick = { viewModel.openPlantPicker() },
                 onAddAnimalClick = { isAnimalPickerOpen = true },
                 onHarvestAllClick = { viewModel.harvestAllReady() },
                 onBuildClick = { viewModel.openBuildMenu() },
-                onExpandClick = { viewModel.expandFarmSquare() }
+                onMoveClick = {
+                    if (state.activePlacement is PlacementSelection.Move) {
+                        viewModel.cancelPlacementMode()
+                    } else {
+                        viewModel.enterPlacementMode(PlacementSelection.Move())
+                    }
+                },
+                onExpandClick = { viewModel.openExpandFarmConfirm() }
             )
         }
     ) { paddingValues ->
@@ -61,10 +76,15 @@ fun FarmScreen(viewModel: GameViewModel) {
                 .background(Color(0xFFE8F5E9))
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                // Active Placement Mode Banner
+                // Active Placement / Move Mode Banner
                 state.activePlacement?.let { placement ->
+                    val bannerColor = if (placement is PlacementSelection.Move) {
+                        Color(0xFF0277BD)
+                    } else {
+                        Color(0xFFFF6D00)
+                    }
                     Surface(
-                        color = Color(0xFFFF6D00),
+                        color = bannerColor,
                         contentColor = Color.White,
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -76,10 +96,22 @@ fun FarmScreen(viewModel: GameViewModel) {
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             val targetingText = when (placement) {
-                                is PlacementSelection.PlantCrop -> "🎯 Target: Plant ${placement.crop.name} - Tap an empty plot!"
-                                is PlacementSelection.AddAnimal -> "🎯 Target: Add ${placement.animal.name} - Tap an empty pen!"
-                                is PlacementSelection.Build -> "🎯 Target: Build ${placement.buildingType.displayName} - Tap a tile!"
-                                is PlacementSelection.Demolish -> "🎯 Target: Demolish - Tap a tile for 50% refund!"
+                                is PlacementSelection.PlantCrop ->
+                                    "🎯 Plant ${placement.crop.name} (${placement.crop.seedCost} 🪙) - Tap an empty plot!"
+                                is PlacementSelection.AddAnimal ->
+                                    "🎯 Buy ${placement.animal.name} (${placement.animal.buyCost} 🪙) - Tap an empty pen!"
+                                is PlacementSelection.Build ->
+                                    "🎯 Build ${placement.buildingType.displayName} (${placement.buildingType.cost} 🪙) - Tap an empty tile!"
+                                is PlacementSelection.Move -> {
+                                    val src = placement.sourceTile
+                                    if (src == null) {
+                                        "↔️ Move Mode: Tap a tile with a building or plot to move it!"
+                                    } else {
+                                        "↔️ Moving tile (${src.x + 1},${src.y + 1}) — Tap destination tile to move or swap!"
+                                    }
+                                }
+                                is PlacementSelection.Demolish ->
+                                    "🎯 Demolish - Tap a tile for 50% refund!"
                             }
 
                             Text(
@@ -99,23 +131,17 @@ fun FarmScreen(viewModel: GameViewModel) {
                     }
                 }
 
-                // Farm Squares Grid
-                LazyColumn(
+                // Single Interactive Zoomable & Pannable Farm Map
+                FarmMapViewport(
+                    farmGrid = state.farmGrid,
+                    selectedTile = state.selectedTile,
+                    moveSourceTile = moveSourceTile,
+                    seasonalBonusCrops = state.seasonalBonusCrops,
+                    onTileClick = { tile -> viewModel.onTileClick(tile) },
                     modifier = Modifier
-                        .fillMaxSize()
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    items(state.farmSquares, key = { it.direction.index }) { farmSquare ->
-                        FarmSquareCard(
-                            farmSquare = farmSquare,
-                            selectedTile = state.selectedTile,
-                            seasonalBonusCrops = state.seasonalBonusCrops,
-                            onTileClick = { tile -> viewModel.onTileClick(tile) }
-                        )
-                    }
-                }
+                        .fillMaxWidth()
+                        .weight(1f)
+                )
             }
 
             // Toast Message
@@ -152,29 +178,32 @@ fun FarmScreen(viewModel: GameViewModel) {
     if (isAnimalPickerOpen) {
         AnimalPickerBottomSheet(
             playerLevel = state.player.level,
+            playerCoins = state.player.coins,
             emptyPensCount = viewModel.getEmptyAnimalPensCount(),
             onDismiss = { isAnimalPickerOpen = false },
             onAnimalSelected = { animal ->
                 viewModel.enterPlacementMode(PlacementSelection.AddAnimal(animal))
                 isAnimalPickerOpen = false
             },
-            onAddAllAnimals = { animal -> viewModel.assignAllAnimals(animal) }
+            onAddAllAnimals = { animal ->
+                viewModel.assignAllAnimals(animal)
+                isAnimalPickerOpen = false
+            }
         )
     }
 
     if (state.isBuildMenuOpen) {
         BuildMenuBottomSheet(
             playerCoins = state.player.coins,
+            farmExpansionCost = state.farmGrid.nextExpansionCost,
+            canExpandFarm = state.farmGrid.canExpand,
             onDismiss = { viewModel.closeBuildMenu() },
             onBuildSelected = { buildingType ->
-                if (buildingType == BuildingType.DEMOLISH) {
-                    viewModel.enterPlacementMode(PlacementSelection.Demolish)
-                } else if (buildingType == BuildingType.FARM_EXPANSION) {
-                    viewModel.expandFarmSquare()
-                } else if (buildingType == BuildingType.SILO) {
-                    viewModel.upgradeSilo()
-                } else {
-                    viewModel.enterPlacementMode(PlacementSelection.Build(buildingType))
+                when (buildingType) {
+                    BuildingType.DEMOLISH -> viewModel.enterPlacementMode(PlacementSelection.Demolish)
+                    BuildingType.MOVE -> viewModel.enterPlacementMode(PlacementSelection.Move())
+                    BuildingType.FARM_EXPANSION -> viewModel.openExpandFarmConfirm()
+                    else -> viewModel.enterPlacementMode(PlacementSelection.Build(buildingType))
                 }
             }
         )
@@ -183,20 +212,31 @@ fun FarmScreen(viewModel: GameViewModel) {
     if (state.isSiloDialogOpen) {
         SiloDialog(
             silo = state.silo,
+            siloTiles = state.farmGrid.siloTiles(),
+            playerCoins = state.player.coins,
             seasonalBonusCrops = state.seasonalBonusCrops,
             onDismiss = { viewModel.closeSiloDialog() },
             onSellItem = { itemId, qty -> viewModel.sellSiloItem(itemId, qty) },
             onSellAll = { viewModel.sellAllSilo() },
-            onUpgradeSilo = { viewModel.upgradeSilo() }
+            onUpgradeSiloAt = { x, y -> viewModel.upgradeSiloAt(x, y) }
         )
     }
 
     if (state.isPrestigeDialogOpen) {
         PrestigeDialog(
             player = state.player,
-            farmSquareCount = state.farmSquares.size,
+            farmGrid = state.farmGrid,
             onDismiss = { viewModel.closePrestigeDialog() },
             onLevelUpTier = { viewModel.performTierLevelUp() }
+        )
+    }
+
+    if (state.isExpandConfirmOpen) {
+        ExpandFarmConfirmDialog(
+            farmGrid = state.farmGrid,
+            playerCoins = state.player.coins,
+            onDismiss = { viewModel.dismissExpandFarmConfirm() },
+            onConfirmExpand = { viewModel.confirmExpandFarm() }
         )
     }
 
@@ -223,7 +263,7 @@ fun FarmScreen(viewModel: GameViewModel) {
         AlertDialog(
             onDismissRequest = { viewModel.dismissLocalResetConfirm() },
             title = { Text("⚠️ Reset Local Farm?", fontWeight = FontWeight.Bold, color = Color.Red) },
-            text = { Text("Are you sure you want to reset your local farm? All local progress will be reset to default start!") },
+            text = { Text("Are you sure you want to reset your local farm? You will start fresh with a blank farm and ${FarmGridConfig.STARTING_COINS} coins!") },
             confirmButton = {
                 Button(
                     onClick = {
@@ -248,6 +288,215 @@ fun FarmScreen(viewModel: GameViewModel) {
             result = result,
             onDismiss = { viewModel.dismissOfflineWelcome() }
         )
+    }
+}
+
+@Composable
+private fun FarmMapViewport(
+    farmGrid: FarmGrid,
+    selectedTile: FarmTile?,
+    moveSourceTile: FarmTile?,
+    seasonalBonusCrops: Set<String>,
+    onTileClick: (FarmTile) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var zoom by remember { mutableStateOf(1f) }
+    var panOffset by remember { mutableStateOf(Offset.Zero) }
+
+    val minZoom = 0.45f
+    val maxZoom = 2.5f
+    val maxPan = remember(farmGrid.size, zoom) {
+        (farmGrid.size * 70f * zoom).coerceAtLeast(300f)
+    }
+
+    fun clampOffset(offset: Offset): Offset = Offset(
+        x = offset.x.coerceIn(-maxPan, maxPan),
+        y = offset.y.coerceIn(-maxPan, maxPan)
+    )
+
+    Box(
+        modifier = modifier
+            .clipToBounds()
+            .pointerInput(farmGrid.size) {
+                detectTransformGestures { _, pan, gestureZoom, _ ->
+                    val newZoom = (zoom * gestureZoom).coerceIn(minZoom, maxZoom)
+                    zoom = newZoom
+                    panOffset = clampOffset(panOffset + pan)
+                }
+            }
+    ) {
+        // Transformed Farm Grid Canvas
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer(
+                    scaleX = zoom,
+                    scaleY = zoom,
+                    translationX = panOffset.x,
+                    translationY = panOffset.y
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            SingleFarmGridCard(
+                farmGrid = farmGrid,
+                selectedTile = selectedTile,
+                moveSourceTile = moveSourceTile,
+                seasonalBonusCrops = seasonalBonusCrops,
+                onTileClick = onTileClick
+            )
+        }
+
+        // Farm Size Badge (Top-Start)
+        Surface(
+            color = Color(0xDD1B5E20),
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(10.dp)
+        ) {
+            Text(
+                text = "🌿 Farm ${farmGrid.size}×${farmGrid.size} (${farmGrid.totalTiles} tiles)",
+                color = Color.White,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+            )
+        }
+
+        // Floating Zoom & Pan Controls (Top-End)
+        Surface(
+            color = Color(0xEEFFFFFF),
+            shape = RoundedCornerShape(12.dp),
+            shadowElevation = 4.dp,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(10.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                // Zoom Row
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    MapControlButton(label = "−") {
+                        zoom = (zoom - 0.2f).coerceIn(minZoom, maxZoom)
+                        panOffset = clampOffset(panOffset)
+                    }
+                    Text(
+                        text = "${(zoom * 100).roundToInt()}%",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF1B5E20),
+                        modifier = Modifier.width(34.dp),
+                        textAlign = TextAlign.Center
+                    )
+                    MapControlButton(label = "+") {
+                        zoom = (zoom + 0.2f).coerceIn(minZoom, maxZoom)
+                        panOffset = clampOffset(panOffset)
+                    }
+                }
+
+                // Pan Controls D-Pad + Center Reset
+                val panStep = 80f
+                MapControlButton(label = "↑") {
+                    panOffset = clampOffset(panOffset + Offset(0f, panStep))
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    MapControlButton(label = "←") {
+                        panOffset = clampOffset(panOffset + Offset(panStep, 0f))
+                    }
+                    MapControlButton(label = "⌖") {
+                        zoom = 1f
+                        panOffset = Offset.Zero
+                    }
+                    MapControlButton(label = "→") {
+                        panOffset = clampOffset(panOffset + Offset(-panStep, 0f))
+                    }
+                }
+                MapControlButton(label = "↓") {
+                    panOffset = clampOffset(panOffset + Offset(0f, -panStep))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MapControlButton(
+    label: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        color = Color(0xFFE8F5E9),
+        shape = RoundedCornerShape(6.dp),
+        modifier = Modifier
+            .size(28.dp)
+            .border(1.dp, Color(0xFF81C784), RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(6.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Text(
+                text = label,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color(0xFF1B5E20)
+            )
+        }
+    }
+}
+
+@Composable
+private fun SingleFarmGridCard(
+    farmGrid: FarmGrid,
+    selectedTile: FarmTile?,
+    moveSourceTile: FarmTile?,
+    seasonalBonusCrops: Set<String>,
+    onTileClick: (FarmTile) -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .wrapContentSize()
+            .border(
+                width = 3.dp,
+                color = Color(0xFF2E7D32),
+                shape = RoundedCornerShape(12.dp)
+            ),
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFFDCEDC8))
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            farmGrid.tiles.forEach { row ->
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    row.forEach { tile ->
+                        val isSelected = selectedTile?.x == tile.x && selectedTile.y == tile.y
+                        val isMoveSource = moveSourceTile?.x == tile.x && moveSourceTile.y == tile.y
+
+                        FarmTileCell(
+                            tile = tile,
+                            isSelected = isSelected,
+                            isMoveSource = isMoveSource,
+                            seasonalBonusCrops = seasonalBonusCrops,
+                            onClick = { onTileClick(tile) },
+                            modifier = Modifier.size(60.dp)
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -405,72 +654,21 @@ private fun FarmTopBar(
 }
 
 @Composable
-private fun FarmSquareCard(
-    farmSquare: FarmSquare,
-    selectedTile: FarmTile?,
-    seasonalBonusCrops: Set<String>,
-    onTileClick: (FarmTile) -> Unit
-) {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(
-                width = 3.dp,
-                color = Color(0xFF2E7D32),
-                shape = RoundedCornerShape(12.dp)
-            ),
-        shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFFDCEDC8))
-    ) {
-        Column(
-            modifier = Modifier.padding(10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Text(
-                text = "📍 ${farmSquare.direction.label} (5x5 Grid)",
-                fontWeight = FontWeight.Bold,
-                fontSize = 13.sp,
-                color = Color(0xFF1B5E20),
-                modifier = Modifier.padding(bottom = 8.dp)
-            )
-
-            // Render 5x5 Grid
-            Column(
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                farmSquare.tiles.forEach { row ->
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        row.forEach { tile ->
-                            val isSelected = selectedTile?.squareIndex == tile.squareIndex &&
-                                    selectedTile.x == tile.x && selectedTile.y == tile.y
-
-                            FarmTileCell(
-                                tile = tile,
-                                isSelected = isSelected,
-                                seasonalBonusCrops = seasonalBonusCrops,
-                                onClick = { onTileClick(tile) },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun FarmTileCell(
     tile: FarmTile,
     isSelected: Boolean,
+    isMoveSource: Boolean,
     seasonalBonusCrops: Set<String>,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val borderColor = if (isSelected) Color(0xFFFF9800) else Color(0xFFAED581)
-    val borderWidth = if (isSelected) 2.dp else 1.dp
+    val borderColor = when {
+        isMoveSource -> Color(0xFF0288D1)
+        isSelected -> Color(0xFFFF9800)
+        (tile.structure as? TileStructure.CropPlot)?.isWatered == true -> Color(0xFF29B6F6)
+        else -> Color(0xFFAED581)
+    }
+    val borderWidth = if (isMoveSource) 3.dp else if (isSelected) 2.dp else 1.dp
 
     val tileBg = when (tile.structure) {
         is TileStructure.CropPlot -> Color(0xFF795548) // Soil brown
@@ -482,7 +680,6 @@ private fun FarmTileCell(
 
     Box(
         modifier = modifier
-            .aspectRatio(1f)
             .clip(RoundedCornerShape(6.dp))
             .background(tileBg)
             .border(borderWidth, borderColor, RoundedCornerShape(6.dp))
@@ -529,7 +726,7 @@ private fun FarmTileCell(
                         }
                     }
                 } else {
-                    Text(text = "🟫", fontSize = 14.sp, color = Color.LightGray)
+                    Text(text = if (struct.isWatered) "💧" else "🟫", fontSize = 14.sp, color = Color.LightGray)
                 }
             }
             is TileStructure.AnimalPen -> {
@@ -572,10 +769,44 @@ private fun FarmTileCell(
                 Text(text = "🚰", fontSize = 20.sp)
             }
             is TileStructure.SiloBuilding -> {
-                Text(text = "🌾", fontSize = 20.sp)
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Text(text = "🌾", fontSize = 18.sp)
+                    Surface(
+                        color = Color(0xFF2E7D32),
+                        shape = RoundedCornerShape(4.dp)
+                    ) {
+                        Text(
+                            text = "Lv${struct.level}",
+                            color = Color.White,
+                            fontSize = 8.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.dp)
+                        )
+                    }
+                }
             }
             is TileStructure.Empty -> {
                 Text(text = "+", fontSize = 14.sp, color = Color(0xFF558B2F), textAlign = TextAlign.Center)
+            }
+        }
+
+        if (isMoveSource) {
+            Surface(
+                color = Color(0xFF0288D1),
+                shape = RoundedCornerShape(4.dp),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(2.dp)
+            ) {
+                Text(
+                    text = "↔️",
+                    color = Color.White,
+                    fontSize = 8.sp,
+                    modifier = Modifier.padding(horizontal = 2.dp)
+                )
             }
         }
     }
@@ -586,10 +817,13 @@ private fun FarmBottomActionBar(
     emptyCropPlotsCount: Int,
     emptyAnimalPensCount: Int,
     readyHarvestCount: Int,
+    isMoveActive: Boolean,
+    canExpand: Boolean,
     onPlantClick: () -> Unit,
     onAddAnimalClick: () -> Unit,
     onHarvestAllClick: () -> Unit,
     onBuildClick: () -> Unit,
+    onMoveClick: () -> Unit,
     onExpandClick: () -> Unit
 ) {
     Surface(
@@ -611,7 +845,6 @@ private fun FarmBottomActionBar(
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // 1. Crops Button
                 Button(
                     onClick = onPlantClick,
                     modifier = Modifier.weight(1f).padding(horizontal = 2.dp),
@@ -621,7 +854,6 @@ private fun FarmBottomActionBar(
                     Text("🌱 Crops ($emptyCropPlotsCount)", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
 
-                // 2. Animals Button
                 Button(
                     onClick = onAddAnimalClick,
                     modifier = Modifier.weight(1f).padding(horizontal = 2.dp),
@@ -631,7 +863,6 @@ private fun FarmBottomActionBar(
                     Text("🛖 Animals ($emptyAnimalPensCount)", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
 
-                // 3. Harvest All Button
                 Button(
                     onClick = onHarvestAllClick,
                     enabled = readyHarvestCount > 0,
@@ -649,30 +880,50 @@ private fun FarmBottomActionBar(
                 }
             }
 
-            // Row 2: Build Menu & Expand Farm
+            // Row 2: Build Menu, Move Tiles, Expand Farm
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // 4. Build Menu Button
                 Button(
                     onClick = onBuildClick,
-                    modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                    modifier = Modifier.weight(1f).padding(horizontal = 2.dp),
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF455A64))
                 ) {
-                    Text("🔨 Build Menu", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text("🔨 Build", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
 
-                // 5. Expand Farm Button
+                Button(
+                    onClick = onMoveClick,
+                    modifier = Modifier.weight(1f).padding(horizontal = 2.dp),
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (isMoveActive) Color(0xFF01579B) else Color(0xFF0288D1)
+                    )
+                ) {
+                    Text(
+                        text = if (isMoveActive) "↔️ Moving..." else "↔️ Move",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
                 Button(
                     onClick = onExpandClick,
-                    modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1565C0))
+                    enabled = canExpand,
+                    modifier = Modifier.weight(1f).padding(horizontal = 2.dp),
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (canExpand) Color(0xFF1565C0) else Color.Gray
+                    )
                 ) {
-                    Text("🚜 Expand Farm", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = if (canExpand) "🚜 Expand" else "🚜 Max Size",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
         }

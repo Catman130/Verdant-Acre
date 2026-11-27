@@ -21,6 +21,8 @@ import com.example.verdantacre.game.BuildingType
 @Composable
 fun BuildMenuBottomSheet(
     playerCoins: Long,
+    farmExpansionCost: Long,
+    canExpandFarm: Boolean,
     onDismiss: () -> Unit,
     onBuildSelected: (BuildingType) -> Unit
 ) {
@@ -52,7 +54,12 @@ fun BuildMenuBottomSheet(
                     .padding(bottom = 16.dp)
             ) {
                 items(options) { item ->
-                    val canAfford = playerCoins >= item.cost
+                    val effectiveCost = if (item == BuildingType.FARM_EXPANSION) farmExpansionCost else item.cost
+                    val isEnabled = when (item) {
+                        BuildingType.FARM_EXPANSION -> canExpandFarm
+                        BuildingType.MOVE, BuildingType.DEMOLISH -> true
+                        else -> playerCoins >= effectiveCost
+                    }
 
                     Card(
                         modifier = Modifier
@@ -63,9 +70,9 @@ fun BuildMenuBottomSheet(
                                 color = MaterialTheme.colorScheme.outlineVariant,
                                 shape = RoundedCornerShape(12.dp)
                             )
-                            .clickable(enabled = canAfford) { onBuildSelected(item) },
+                            .clickable(enabled = isEnabled) { onBuildSelected(item) },
                         colors = CardDefaults.cardColors(
-                            containerColor = if (canAfford) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                            containerColor = if (isEnabled) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
                         )
                     ) {
                         Row(
@@ -93,15 +100,28 @@ fun BuildMenuBottomSheet(
 
                             Spacer(modifier = Modifier.width(8.dp))
 
+                            val buttonColor = when {
+                                item == BuildingType.DEMOLISH -> Color(0xFFC62828)
+                                item == BuildingType.MOVE -> Color(0xFF0288D1)
+                                item == BuildingType.FARM_EXPANSION && canExpandFarm -> Color(0xFF1565C0)
+                                isEnabled -> Color(0xFF2E7D32)
+                                else -> Color.Gray
+                            }
+
+                            val buttonLabel = when (item) {
+                                BuildingType.DEMOLISH -> "Demolish (50%)"
+                                BuildingType.MOVE -> "Move (Free)"
+                                BuildingType.FARM_EXPANSION -> if (canExpandFarm) "$effectiveCost 🪙" else "Max Size"
+                                else -> "$effectiveCost 🪙"
+                            }
+
                             Button(
                                 onClick = { onBuildSelected(item) },
-                                enabled = canAfford,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (item == BuildingType.DEMOLISH) Color(0xFFC62828) else if (canAfford) Color(0xFF2E7D32) else Color.Gray
-                                )
+                                enabled = isEnabled,
+                                colors = ButtonDefaults.buttonColors(containerColor = buttonColor)
                             ) {
                                 Text(
-                                    text = if (item == BuildingType.DEMOLISH) "Demolish (50% Refund)" else "${item.cost} 🪙",
+                                    text = buttonLabel,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold
                                 )

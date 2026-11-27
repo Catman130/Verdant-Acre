@@ -15,18 +15,26 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.verdantacre.model.AnimalCatalog
 import com.example.verdantacre.model.CropCatalog
+import com.example.verdantacre.model.FarmTile
 import com.example.verdantacre.model.Silo
+import com.example.verdantacre.model.SiloConfig
+import com.example.verdantacre.model.TileStructure
 
 @Composable
 fun SiloDialog(
     silo: Silo,
+    siloTiles: List<FarmTile>,
+    playerCoins: Long,
     seasonalBonusCrops: Set<String>,
     onDismiss: () -> Unit,
     onSellItem: (itemId: String, quantity: Int) -> Unit,
     onSellAll: () -> Unit,
-    onUpgradeSilo: () -> Unit
+    onUpgradeSiloAt: (x: Int, y: Int) -> Unit
 ) {
     val items = silo.storage.entries.toList()
+    val capacityProgress = if (silo.maxCapacity > 0) {
+        (silo.totalItems.toFloat() / silo.maxCapacity).coerceIn(0f, 1f)
+    } else 0f
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -42,37 +50,134 @@ fun SiloDialog(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text(text = "Capacity Level ${silo.level}", fontSize = 13.sp, color = Color.Gray)
-                    Text(text = "${silo.totalItems} / ${silo.maxCapacity}", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "Placed Silos: ${siloTiles.size}",
+                        fontSize = 13.sp,
+                        color = Color.Gray
+                    )
+                    Text(
+                        text = "${silo.totalItems} / ${silo.maxCapacity}",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
 
                 Spacer(modifier = Modifier.height(4.dp))
 
                 LinearProgressIndicator(
-                    progress = { (silo.totalItems.toFloat() / silo.maxCapacity).coerceIn(0f, 1f) },
+                    progress = { capacityProgress },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(8.dp),
-                    color = if (silo.remainingCapacity == 0) Color.Red else Color(0xFF2E7D32)
+                    color = if (silo.maxCapacity == 0 || silo.remainingCapacity == 0) Color.Red else Color(0xFF2E7D32)
                 )
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Placed Silo Buildings & Per-Silo Upgrades (Levels 1..3)
+                if (siloTiles.isEmpty()) {
+                    Surface(
+                        color = Color(0xFFFFF3E0),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "No Silo placed yet! Open the Build Menu to place a Silo (${SiloConfig.BASE_BUILD_COST} 🪙) on your farm.",
+                            fontSize = 12.sp,
+                            color = Color(0xFFE65100),
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                } else {
+                    Surface(
+                        color = Color(0xFFF1F8E9),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "🏗️ Silo Buildings (Max Lv ${SiloConfig.MAX_LEVEL})",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF1B5E20)
+                            )
+                            siloTiles.forEachIndexed { idx, tile ->
+                                val struct = tile.structure as? TileStructure.SiloBuilding ?: return@forEachIndexed
+                                val upgradeCost = struct.upgradeCost
+                                val canAffordUpgrade = upgradeCost != null && playerCoins >= upgradeCost
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Silo #${idx + 1} (${tile.x + 1},${tile.y + 1}) • Lv ${struct.level}/${SiloConfig.MAX_LEVEL}",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = "Capacity: +${struct.capacity}",
+                                            fontSize = 10.sp,
+                                            color = Color.Gray
+                                        )
+                                    }
+
+                                    if (struct.isMaxLevel || upgradeCost == null) {
+                                        Surface(
+                                            color = Color(0xFF2E7D32),
+                                            shape = RoundedCornerShape(6.dp)
+                                        ) {
+                                            Text(
+                                                text = "✅ Max Lv",
+                                                color = Color.White,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    } else {
+                                        Button(
+                                            onClick = { onUpgradeSiloAt(tile.x, tile.y) },
+                                            enabled = canAffordUpgrade,
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                            modifier = Modifier.height(30.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32))
+                                        ) {
+                                            Text(
+                                                text = "Lv ${struct.level + 1} ($upgradeCost 🪙)",
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
 
                 if (items.isEmpty()) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(120.dp),
+                            .height(80.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(text = "Silo is empty. Harvest crops & animal goods!", color = Color.Gray)
+                        Text(text = "Silo is empty. Harvest crops & animal goods!", color = Color.Gray, fontSize = 12.sp)
                     }
                 } else {
                     LazyColumn(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 340.dp)
+                            .heightIn(max = 260.dp)
                     ) {
                         items(items, key = { it.key }) { (itemId, qty) ->
                             SiloItemRow(
@@ -97,8 +202,8 @@ fun SiloDialog(
             }
         },
         dismissButton = {
-            OutlinedButton(onClick = onUpgradeSilo) {
-                Text(text = "Upgrade Silo (${silo.upgradeCost} 🪙)")
+            OutlinedButton(onClick = onDismiss) {
+                Text(text = "Close")
             }
         }
     )

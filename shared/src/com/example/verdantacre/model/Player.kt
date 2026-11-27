@@ -1,7 +1,7 @@
 package com.example.verdantacre.model
 
 data class Player(
-    val coins: Long = 500,
+    val coins: Long = 1500,
     val xp: Long = 0,
     val level: Int = 0,
     val tier: Int = 0,
