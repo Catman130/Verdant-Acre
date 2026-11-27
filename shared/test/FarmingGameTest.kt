@@ -246,25 +246,64 @@ class FarmingGameTest {
         val reqsTier0 = PrestigeRequirements.forTier(0)
         assertEquals(2500L, reqsTier0.requiredGold)
         assertEquals(50, reqsTier0.requiredCropsSold)
+        assertEquals(0, reqsTier0.requiredCropTier)
         assertEquals(1, reqsTier0.requiredExpansionLevel)
         assertEquals(7, reqsTier0.requiredFarmSize)
         assertEquals(10, reqsTier0.requiredPlayerLevel)
 
-        var player = Player(coins = 1000, xp = 0, level = 10, tier = 0, totalCropsSold = 30)
+        var player = Player(coins = 1000, xp = 0, level = 10, tier = 0, totalCropsSold = 30, currentTierCropsSold = 30)
         assertFalse(
             reqsTier0.isMet(player, farmExpansionLevel = 0),
             "Should not meet requirements with insufficient gold, crops sold, & farm expansion"
         )
 
-        // Fulfill all requirements
-        player = player.copy(coins = 3000, totalCropsSold = 60)
+        // Selling a Tier 1 crop while in Tier 0 should not count toward Tier 0's current-tier requirement
+        player = player.incrementCropsSold(count = 25, cropTier = 1)
+        assertEquals(55, player.totalCropsSold)
+        assertEquals(30, player.currentTierCropsSold)
+
+        // Selling Tier 0 crops counts toward Tier 0 -> Tier 1
+        player = player.incrementCropsSold(count = 20, cropTier = 0).copy(coins = 3000)
+        assertEquals(50, player.currentTierCropsSold)
         assertTrue(reqsTier0.isMet(player, farmExpansionLevel = 1), "Should meet requirements for Tier 1")
 
-        // Perform Tier Level Up
-        val upgradedPlayer = player.levelUpTier(reqsTier0.requiredGold)
+        // Perform Tier Level Up: currentTierCropsSold resets to 0
+        var upgradedPlayer = player.levelUpTier(reqsTier0.requiredGold)
         assertEquals(1, upgradedPlayer.tier)
         assertEquals(500L, upgradedPlayer.coins)
         assertEquals(20, upgradedPlayer.maxLevelForTier)
+        assertEquals(0, upgradedPlayer.currentTierCropsSold)
+        assertEquals(75, upgradedPlayer.totalCropsSold)
+
+        // Tier 1 -> Tier 2 requires 100 Tier 1 crops sold (more each tier, only current tier counts)
+        val reqsTier1 = PrestigeRequirements.forTier(1)
+        assertEquals(100, reqsTier1.requiredCropsSold)
+        assertEquals(1, reqsTier1.requiredCropTier)
+
+        // Selling Tier 0 crops in Tier 1 does NOT progress Tier 1 requirement
+        upgradedPlayer = upgradedPlayer.incrementCropsSold(count = 100, cropTier = 0)
+        assertEquals(0, upgradedPlayer.currentTierCropsSold)
+
+        // Selling Tier 1 crops DOES progress Tier 1 requirement
+        upgradedPlayer = upgradedPlayer.incrementCropsSold(count = 100, cropTier = 1)
+            .copy(coins = 6000, level = 20)
+        assertEquals(100, upgradedPlayer.currentTierCropsSold)
+        assertTrue(reqsTier1.isMet(upgradedPlayer, farmExpansionLevel = 2))
+
+        // Higher tiers require even more current-tier crops and clamp crop tier at MAX_CROP_TIER
+        assertEquals(150, PrestigeRequirements.forTier(2).requiredCropsSold)
+        assertEquals(2, PrestigeRequirements.forTier(2).requiredCropTier)
+        assertEquals(200, PrestigeRequirements.forTier(3).requiredCropsSold)
+        assertEquals(3, PrestigeRequirements.forTier(3).requiredCropTier)
+        assertEquals(250, PrestigeRequirements.forTier(4).requiredCropsSold)
+        assertEquals(CropCatalog.MAX_CROP_TIER, PrestigeRequirements.forTier(4).requiredCropTier)
+    }
+
+    @Test
+    fun testBuildMenuExcludesMoveTileAction() {
+        assertFalse(BuildingType.entries.any { it.name == "MOVE" })
+        assertTrue(BuildingType.entries.contains(BuildingType.SILO))
+        assertTrue(BuildingType.entries.contains(BuildingType.FARM_EXPANSION))
     }
 
     @Test
@@ -364,7 +403,14 @@ class FarmingGameTest {
         val grid = FarmGridConfig.createBlankFarm()
             .updateTile(2, 2) { it.copy(structure = TileStructure.SiloBuilding(level = 2)) }
         val originalState = GameState(
-            player = Player(coins = 3500, xp = 400, level = 5, tier = 1, totalCropsSold = 80),
+            player = Player(
+                coins = 3500,
+                xp = 400,
+                level = 5,
+                tier = 1,
+                totalCropsSold = 80,
+                currentTierCropsSold = 25
+            ),
             farmGrid = grid,
             season = Season.SUMMER,
             silo = Silo(maxCapacity = grid.totalSiloCapacity(), storage = mapOf("wheat" to 30, "corn" to 12))
@@ -373,6 +419,7 @@ class FarmingGameTest {
         // Export backup payload
         val payload = LocalSaveBackupManager.exportBackupPayload(originalState)
         assertTrue(payload.startsWith("VERDANT_ACRE_BACKUP_V3"), "Payload should start with V3 backup header")
+        assertTrue(payload.contains("TIER_CROPS_SOLD:25"))
 
         // Import backup payload
         val importResult = LocalSaveBackupManager.importSaveFromPayload(payload)
@@ -384,6 +431,7 @@ class FarmingGameTest {
         assertEquals(5, restoredState.player.level)
         assertEquals(1, restoredState.player.tier)
         assertEquals(80, restoredState.player.totalCropsSold)
+        assertEquals(25, restoredState.player.currentTierCropsSold)
         assertEquals(Season.SUMMER, restoredState.season)
         assertEquals(100, restoredState.silo.maxCapacity)
         assertEquals(30, restoredState.silo.storage["wheat"])

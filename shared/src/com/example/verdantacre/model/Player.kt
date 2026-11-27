@@ -5,12 +5,14 @@ data class Player(
     val xp: Long = 0,
     val level: Int = 0,
     val tier: Int = 0,
-    val totalCropsSold: Int = 0
+    val totalCropsSold: Int = 0,
+    val currentTierCropsSold: Int = 0
 ) {
     val maxLevelForTier: Int get() = (tier + 1) * 10
     val xpForNextLevel: Long get() = (level + 1) * 100L
     val levelProgressRatio: Float get() = (xp.toFloat() / xpForNextLevel).coerceIn(0f, 1f)
 
+    val requiredCropTier: Int get() = tier.coerceAtMost(CropCatalog.MAX_CROP_TIER)
     val cropSellBonusMultiplier: Float get() = 1.0f + (tier * 0.20f)
     val speedBonusMultiplier: Float get() = 1.0f + (tier * 0.15f)
 
@@ -49,16 +51,21 @@ data class Player(
 
     fun canAfford(amount: Long): Boolean = coins >= amount
 
-    fun incrementCropsSold(count: Int): Player {
-        return copy(totalCropsSold = totalCropsSold + count)
+    fun incrementCropsSold(count: Int, cropTier: Int = requiredCropTier): Player {
+        if (count <= 0) return this
+        val tierIncrement = if (cropTier == requiredCropTier) count else 0
+        return copy(
+            totalCropsSold = totalCropsSold + count,
+            currentTierCropsSold = currentTierCropsSold + tierIncrement
+        )
     }
 
     fun levelUpTier(goldCost: Long): Player {
         if (!canAfford(goldCost)) return this
         return copy(
             coins = coins - goldCost,
-            tier = tier + 1
+            tier = tier + 1,
+            currentTierCropsSold = 0
         )
     }
 }
-

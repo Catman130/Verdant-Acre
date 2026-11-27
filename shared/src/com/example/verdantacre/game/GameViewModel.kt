@@ -16,9 +16,8 @@ enum class BuildingType(val displayName: String, val cost: Long, val icon: Strin
     CROP_PLOT("Crop Plot", 50, "🌱", "A plot to plant and harvest crops"),
     ANIMAL_PEN("Animal Pen", 150, "🛖", "Houses animals to produce animal goods"),
     SPRINKLER("Sprinkler", 300, "🚰", "Waters crops in 3x3 tiles, doubling growth rate"),
-    SILO("Silo", SiloConfig.BASE_BUILD_COST, "🌾", "Placeable storage (+50 cap, upgradeable up to Lv 3)"),
+    SILO("Silo", SiloConfig.BASE_BUILD_COST, "🏗️", "Placeable storage (+50 cap, upgradeable up to Lv 3)"),
     FARM_EXPANSION("Expand Farm", 500, "🚜", "Expands your farm +1 tile in all directions"),
-    MOVE("Move / Swap Tile", 0, "↔️", "Move a building or plot to another tile for free"),
     DEMOLISH("Demolish Structure", 0, "🧹", "Remove building or plot for a 50% coin refund")
 }
 
@@ -233,7 +232,6 @@ class GameViewModel : ViewModel() {
             is PlacementSelection.Build -> {
                 when (placement.buildingType) {
                     BuildingType.DEMOLISH -> openDemolishConfirm(target)
-                    BuildingType.MOVE -> enterPlacementMode(PlacementSelection.Move())
                     BuildingType.FARM_EXPANSION -> openExpandFarmConfirm()
                     else -> buildStructureOnSpecificTile(target, placement.buildingType)
                 }
@@ -369,7 +367,7 @@ class GameViewModel : ViewModel() {
             BuildingType.ANIMAL_PEN -> TileStructure.AnimalPen()
             BuildingType.SPRINKLER -> TileStructure.Sprinkler()
             BuildingType.SILO -> TileStructure.SiloBuilding(level = 1)
-            BuildingType.FARM_EXPANSION, BuildingType.MOVE, BuildingType.DEMOLISH -> TileStructure.Empty
+            BuildingType.FARM_EXPANSION, BuildingType.DEMOLISH -> TileStructure.Empty
         }
 
         val newPlayer = state.player.spendCoins(buildingType.cost)
@@ -931,7 +929,7 @@ class GameViewModel : ViewModel() {
         val newSilo = state.silo.removeItem(itemId, actualQuantity)
         var newPlayer = state.player.addCoins(totalEarned)
         if (crop != null) {
-            newPlayer = newPlayer.incrementCropsSold(actualQuantity)
+            newPlayer = newPlayer.incrementCropsSold(actualQuantity, crop.tier)
         }
 
         val itemName = crop?.name ?: animal?.productName ?: "Item"
@@ -954,7 +952,7 @@ class GameViewModel : ViewModel() {
         }
 
         var totalCoins = 0L
-        var totalCropsSoldInTx = 0
+        var newPlayer = state.player
         for ((itemId, qty) in state.silo.storage) {
             val crop = CropCatalog.getCropById(itemId)
             val animal = AnimalCatalog.getAnimalById(itemId)
@@ -965,15 +963,12 @@ class GameViewModel : ViewModel() {
             val unitPrice = (basePrice * seasonalMultiplier * sellMultiplier).toLong().coerceAtLeast(1L)
             totalCoins += unitPrice * qty
             if (crop != null) {
-                totalCropsSoldInTx += qty
+                newPlayer = newPlayer.incrementCropsSold(qty, crop.tier)
             }
         }
 
         val newSilo = state.silo.clearAll()
-        var newPlayer = state.player.addCoins(totalCoins)
-        if (totalCropsSoldInTx > 0) {
-            newPlayer = newPlayer.incrementCropsSold(totalCropsSoldInTx)
-        }
+        newPlayer = newPlayer.addCoins(totalCoins)
 
         _uiState.update {
             it.copy(

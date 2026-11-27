@@ -1,6 +1,5 @@
 package com.example.verdantacre.ui
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -21,13 +20,13 @@ fun PrestigeDialog(
     player: Player,
     farmGrid: FarmGrid,
     onDismiss: () -> Unit,
-    onLevelUpTier: () -> Unit
+    onLevelUpTier: () -> Unit,
 ) {
     val reqs = PrestigeRequirements.forTier(player.tier)
     val isMet = reqs.isMet(player, farmGrid.expansionLevel)
 
     val goldRatio = (player.coins.toFloat() / reqs.requiredGold.toFloat()).coerceIn(0f, 1f)
-    val cropsRatio = (player.totalCropsSold.toFloat() / reqs.requiredCropsSold.toFloat()).coerceIn(0f, 1f)
+    val cropsRatio = (player.currentTierCropsSold.toFloat() / reqs.requiredCropsSold.toFloat()).coerceIn(0f, 1f)
     val farmRatio = (farmGrid.expansionLevel.toFloat() / reqs.requiredExpansionLevel.toFloat()).coerceIn(0f, 1f)
     val levelRatio = (player.level.toFloat() / reqs.requiredPlayerLevel.toFloat()).coerceIn(0f, 1f)
 
@@ -105,8 +104,8 @@ fun PrestigeDialog(
                 // Requirement 1: Player Level
                 RequirementRow(
                     label = "⭐ Player Level",
-                    current = "${player.level}",
-                    required = "${reqs.requiredPlayerLevel}",
+                    current = player.level.toString(),
+                    required = reqs.requiredPlayerLevel.toString(),
                     progress = levelRatio,
                     isFulfilled = player.level >= reqs.requiredPlayerLevel
                 )
@@ -116,21 +115,21 @@ fun PrestigeDialog(
                 // Requirement 2: Gold
                 RequirementRow(
                     label = "🪙 Gold (Coins)",
-                    current = "${player.coins}",
-                    required = "${reqs.requiredGold}",
+                    current = player.coins.toString(),
+                    required = reqs.requiredGold.toString(),
                     progress = goldRatio,
                     isFulfilled = player.coins >= reqs.requiredGold
                 )
 
                 Spacer(modifier = Modifier.height(8.dp))
 
-                // Requirement 3: Crops Sold
+                // Requirement 3: Current-Tier Crops Sold
                 RequirementRow(
-                    label = "🌾 Crops Sold",
-                    current = "${player.totalCropsSold}",
-                    required = "${reqs.requiredCropsSold}",
+                    label = "🌾 Tier ${reqs.requiredCropTier} Crops Sold",
+                    current = player.currentTierCropsSold.toString(),
+                    required = reqs.requiredCropsSold.toString(),
                     progress = cropsRatio,
-                    isFulfilled = player.totalCropsSold >= reqs.requiredCropsSold
+                    isFulfilled = player.currentTierCropsSold >= reqs.requiredCropsSold
                 )
 
                 Spacer(modifier = Modifier.height(8.dp))

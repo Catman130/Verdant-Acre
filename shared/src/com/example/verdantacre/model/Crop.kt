@@ -17,6 +17,8 @@ data class Crop(
 }
 
 object CropCatalog {
+    const val MAX_CROP_TIER = 3
+
     fun getUnlockLevel(tier: Int, itemIndex: Int): Int {
         return (tier * 10) + (itemIndex * 2)
     }

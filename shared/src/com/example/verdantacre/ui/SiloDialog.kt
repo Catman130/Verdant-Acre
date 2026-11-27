@@ -39,8 +39,12 @@ fun SiloDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(text = "🌾 Farm Silo Storage", fontWeight = FontWeight.Bold)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SiloBuildingIcon(level = 1, modifier = Modifier.size(28.dp))
+                Text(text = "Farm Silo Storage", fontWeight = FontWeight.Bold)
             }
         },
         text = {
@@ -114,6 +118,11 @@ fun SiloDialog(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    SiloBuildingIcon(
+                                        level = struct.level,
+                                        modifier = Modifier.size(26.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = "Silo #${idx + 1} (${tile.x + 1},${tile.y + 1}) • Lv ${struct.level}/${SiloConfig.MAX_LEVEL}",

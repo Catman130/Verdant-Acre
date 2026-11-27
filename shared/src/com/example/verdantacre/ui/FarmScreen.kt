@@ -3,7 +3,11 @@ package com.example.verdantacre.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -16,15 +20,20 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.verdantacre.game.BuildingType
 import com.example.verdantacre.game.GameViewModel
 import com.example.verdantacre.model.*
-import kotlin.math.roundToInt
+import kotlin.math.abs
+import kotlin.math.pow
 
 @Composable
 fun FarmScreen(viewModel: GameViewModel) {
@@ -201,7 +210,6 @@ fun FarmScreen(viewModel: GameViewModel) {
             onBuildSelected = { buildingType ->
                 when (buildingType) {
                     BuildingType.DEMOLISH -> viewModel.enterPlacementMode(PlacementSelection.Demolish)
-                    BuildingType.MOVE -> viewModel.enterPlacementMode(PlacementSelection.Move())
                     BuildingType.FARM_EXPANSION -> viewModel.openExpandFarmConfirm()
                     else -> viewModel.enterPlacementMode(PlacementSelection.Build(buildingType))
                 }
@@ -302,48 +310,133 @@ private fun FarmMapViewport(
 ) {
     var zoom by remember { mutableStateOf(1f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
+    var viewportSize by remember { mutableStateOf(IntSize.Zero) }
 
     val minZoom = 0.45f
     val maxZoom = 2.5f
-    val maxPan = remember(farmGrid.size, zoom) {
-        (farmGrid.size * 70f * zoom).coerceAtLeast(300f)
+
+    fun clampOffset(offset: Offset, currentZoom: Float): Offset {
+        val maxPan = (farmGrid.size * 70f * currentZoom).coerceAtLeast(300f)
+        return Offset(
+            x = offset.x.coerceIn(-maxPan, maxPan),
+            y = offset.y.coerceIn(-maxPan, maxPan)
+        )
     }
 
-    fun clampOffset(offset: Offset): Offset = Offset(
-        x = offset.x.coerceIn(-maxPan, maxPan),
-        y = offset.y.coerceIn(-maxPan, maxPan)
-    )
+    fun applyZoomAroundPoint(
+        zoomChange: Float,
+        focalPoint: Offset,
+        panChange: Offset = Offset.Zero
+    ) {
+        val oldZoom = zoom
+        val newZoom = (oldZoom * zoomChange).coerceIn(minZoom, maxZoom)
+        val effectiveRatio = newZoom / oldZoom
+        val center = Offset(viewportSize.width / 2f, viewportSize.height / 2f)
+        val focalRelativeToCenter = if (viewportSize != IntSize.Zero) focalPoint - center else Offset.Zero
+        val nextPan = (panOffset * effectiveRatio) +
+                (focalRelativeToCenter * (1f - effectiveRatio)) +
+                panChange
+        zoom = newZoom
+        panOffset = clampOffset(nextPan, newZoom)
+    }
 
     Box(
         modifier = modifier
             .clipToBounds()
-            .pointerInput(farmGrid.size) {
-                detectTransformGestures { _, pan, gestureZoom, _ ->
-                    val newZoom = (zoom * gestureZoom).coerceIn(minZoom, maxZoom)
-                    zoom = newZoom
-                    panOffset = clampOffset(panOffset + pan)
-                }
-            }
+            .onSizeChanged { viewportSize = it }
     ) {
-        // Transformed Farm Grid Canvas
+        // Interactive Map Surface (handles pinch-to-zoom, drag-pan, and mouse scroll-wheel zoom)
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .graphicsLayer(
-                    scaleX = zoom,
-                    scaleY = zoom,
-                    translationX = panOffset.x,
-                    translationY = panOffset.y
-                ),
-            contentAlignment = Alignment.Center
+                // Mouse scroll-wheel zoom (Desktop / Web / external mouse)
+                .pointerInput(farmGrid.size) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Main)
+                            if (event.type == PointerEventType.Scroll) {
+                                val scrollY = event.changes.fold(0f) { acc, change -> acc + change.scrollDelta.y }
+                                if (scrollY != 0f) {
+                                    val zoomFactor = 0.88f.pow(scrollY.coerceIn(-3f, 3f))
+                                    val pointerPos = event.changes.firstOrNull()?.position
+                                        ?: Offset(viewportSize.width / 2f, viewportSize.height / 2f)
+                                    applyZoomAroundPoint(zoomChange = zoomFactor, focalPoint = pointerPos)
+                                    event.changes.forEach { it.consume() }
+                                }
+                            }
+                        }
+                    }
+                }
+                // Two-finger pinch-to-zoom & drag-pan (Phone / Touch / Trackpad)
+                .pointerInput(farmGrid.size) {
+                    val touchSlop = viewConfiguration.touchSlop
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        var zoomAccum = 1f
+                        var panAccum = Offset.Zero
+                        var pastTouchSlop = false
+
+                        do {
+                            val event = awaitPointerEvent(PointerEventPass.Main)
+                            val canceled = event.changes.any { it.isConsumed }
+                            if (!canceled) {
+                                val pressedCount = event.changes.count { it.pressed }
+                                val zoomChange = event.calculateZoom()
+                                val panChange = event.calculatePan()
+
+                                if (!pastTouchSlop) {
+                                    zoomAccum *= zoomChange
+                                    panAccum += panChange
+                                    val centroidSize = if (pressedCount >= 2) {
+                                        abs(1f - zoomAccum) * 100f
+                                    } else 0f
+                                    if (pressedCount >= 2 || panAccum.getDistance() > touchSlop || centroidSize > touchSlop) {
+                                        pastTouchSlop = true
+                                    }
+                                }
+
+                                if (pastTouchSlop) {
+                                    val centroid = event.calculateCentroid(useCurrent = true)
+                                    val effectiveZoom = if (pressedCount >= 2 && zoomChange != 1f) zoomChange else 1f
+                                    if (effectiveZoom != 1f || panChange != Offset.Zero) {
+                                        val focal = if (centroid != Offset.Unspecified) {
+                                            centroid
+                                        } else {
+                                            Offset(viewportSize.width / 2f, viewportSize.height / 2f)
+                                        }
+                                        applyZoomAroundPoint(
+                                            zoomChange = effectiveZoom,
+                                            focalPoint = focal,
+                                            panChange = panChange
+                                        )
+                                    }
+                                    event.changes.forEach { it.consume() }
+                                }
+                            }
+                        } while (event.changes.any { it.pressed })
+                    }
+                }
         ) {
-            SingleFarmGridCard(
-                farmGrid = farmGrid,
-                selectedTile = selectedTile,
-                moveSourceTile = moveSourceTile,
-                seasonalBonusCrops = seasonalBonusCrops,
-                onTileClick = onTileClick
-            )
+            // Transformed Farm Grid Canvas
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer(
+                        scaleX = zoom,
+                        scaleY = zoom,
+                        translationX = panOffset.x,
+                        translationY = panOffset.y
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                SingleFarmGridCard(
+                    farmGrid = farmGrid,
+                    selectedTile = selectedTile,
+                    moveSourceTile = moveSourceTile,
+                    seasonalBonusCrops = seasonalBonusCrops,
+                    onTileClick = onTileClick
+                )
+            }
         }
 
         // Farm Size Badge (Top-Start)
@@ -360,94 +453,6 @@ private fun FarmMapViewport(
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-            )
-        }
-
-        // Floating Zoom & Pan Controls (Top-End)
-        Surface(
-            color = Color(0xEEFFFFFF),
-            shape = RoundedCornerShape(12.dp),
-            shadowElevation = 4.dp,
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(10.dp)
-        ) {
-            Column(
-                modifier = Modifier.padding(6.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                // Zoom Row
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    MapControlButton(label = "−") {
-                        zoom = (zoom - 0.2f).coerceIn(minZoom, maxZoom)
-                        panOffset = clampOffset(panOffset)
-                    }
-                    Text(
-                        text = "${(zoom * 100).roundToInt()}%",
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(0xFF1B5E20),
-                        modifier = Modifier.width(34.dp),
-                        textAlign = TextAlign.Center
-                    )
-                    MapControlButton(label = "+") {
-                        zoom = (zoom + 0.2f).coerceIn(minZoom, maxZoom)
-                        panOffset = clampOffset(panOffset)
-                    }
-                }
-
-                // Pan Controls D-Pad + Center Reset
-                val panStep = 80f
-                MapControlButton(label = "↑") {
-                    panOffset = clampOffset(panOffset + Offset(0f, panStep))
-                }
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    MapControlButton(label = "←") {
-                        panOffset = clampOffset(panOffset + Offset(panStep, 0f))
-                    }
-                    MapControlButton(label = "⌖") {
-                        zoom = 1f
-                        panOffset = Offset.Zero
-                    }
-                    MapControlButton(label = "→") {
-                        panOffset = clampOffset(panOffset + Offset(-panStep, 0f))
-                    }
-                }
-                MapControlButton(label = "↓") {
-                    panOffset = clampOffset(panOffset + Offset(0f, -panStep))
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun MapControlButton(
-    label: String,
-    onClick: () -> Unit
-) {
-    Surface(
-        color = Color(0xFFE8F5E9),
-        shape = RoundedCornerShape(6.dp),
-        modifier = Modifier
-            .size(28.dp)
-            .border(1.dp, Color(0xFF81C784), RoundedCornerShape(6.dp))
-            .clip(RoundedCornerShape(6.dp))
-            .clickable(onClick = onClick)
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Text(
-                text = label,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold,
-                color = Color(0xFF1B5E20)
             )
         }
     }
@@ -605,7 +610,9 @@ private fun FarmTopBar(
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF388E3C)),
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                     ) {
-                        Text(text = "🌾 ${silo.totalItems}/${silo.maxCapacity}", fontSize = 11.sp)
+                        SiloBuildingIcon(level = 1, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(text = "${silo.totalItems}/${silo.maxCapacity}", fontSize = 11.sp)
                     }
                 }
             }
@@ -773,7 +780,10 @@ private fun FarmTileCell(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
-                    Text(text = "🌾", fontSize = 18.sp)
+                    SiloBuildingIcon(
+                        level = struct.level,
+                        modifier = Modifier.size(34.dp)
+                    )
                     Surface(
                         color = Color(0xFF2E7D32),
                         shape = RoundedCornerShape(4.dp)

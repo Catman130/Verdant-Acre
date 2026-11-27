@@ -15,6 +15,7 @@ object LocalSaveBackupManager {
         builder.appendLine("LEVEL:${state.player.level}")
         builder.appendLine("TIER:${state.player.tier}")
         builder.appendLine("CROPS_SOLD:${state.player.totalCropsSold}")
+        builder.appendLine("TIER_CROPS_SOLD:${state.player.currentTierCropsSold}")
         builder.appendLine("SEASON:${state.season.name}")
 
         val storageEntries = state.silo.storage.entries.joinToString(",") { (k, v) -> "$k:$v" }
@@ -80,6 +81,7 @@ object LocalSaveBackupManager {
             var level = 0
             var tier = 0
             var cropsSold = 0
+            var tierCropsSold: Int? = null
             var season = Season.SPRING
             var legacySiloLevel: Int? = null
             val storageMap = mutableMapOf<String, Int>()
@@ -99,6 +101,7 @@ object LocalSaveBackupManager {
                         "LEVEL" -> level = parts[1].toIntOrNull() ?: 0
                         "TIER" -> tier = parts[1].toIntOrNull() ?: 0
                         "CROPS_SOLD" -> cropsSold = parts[1].toIntOrNull() ?: 0
+                        "TIER_CROPS_SOLD" -> tierCropsSold = parts[1].toIntOrNull()?.coerceAtLeast(0)
                         "SEASON" -> season = try { Season.valueOf(parts[1]) } catch (_: Exception) { Season.SPRING }
                         "SILO_LEVEL" -> legacySiloLevel = parts[1].toIntOrNull()
                         "SILO_STORAGE" -> {
@@ -229,8 +232,16 @@ object LocalSaveBackupManager {
             )
             val restoredGrid = FarmGridConfig.refreshWateredState(baseGrid)
 
+            val resolvedTierCropsSold = tierCropsSold ?: if (tier == 0) cropsSold else 0
             val restoredState = GameState(
-                player = Player(coins = coins, xp = xp, level = level, tier = tier, totalCropsSold = cropsSold),
+                player = Player(
+                    coins = coins,
+                    xp = xp,
+                    level = level,
+                    tier = tier,
+                    totalCropsSold = cropsSold,
+                    currentTierCropsSold = resolvedTierCropsSold
+                ),
                 farmGrid = restoredGrid,
                 season = season,
                 silo = Silo(maxCapacity = restoredGrid.totalSiloCapacity(), storage = storageMap),

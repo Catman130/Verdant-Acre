@@ -24,7 +24,7 @@ fun BuildMenuBottomSheet(
     farmExpansionCost: Long,
     canExpandFarm: Boolean,
     onDismiss: () -> Unit,
-    onBuildSelected: (BuildingType) -> Unit
+    onBuildSelected: (BuildingType) -> Unit,
 ) {
     val options = BuildingType.entries
 
@@ -57,7 +57,7 @@ fun BuildMenuBottomSheet(
                     val effectiveCost = if (item == BuildingType.FARM_EXPANSION) farmExpansionCost else item.cost
                     val isEnabled = when (item) {
                         BuildingType.FARM_EXPANSION -> canExpandFarm
-                        BuildingType.MOVE, BuildingType.DEMOLISH -> true
+                        BuildingType.DEMOLISH -> true
                         else -> playerCoins >= effectiveCost
                     }
 
@@ -81,7 +81,14 @@ fun BuildMenuBottomSheet(
                                 .fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(text = item.icon, fontSize = 32.sp)
+                            if (item == BuildingType.SILO) {
+                                SiloBuildingIcon(
+                                    level = 1,
+                                    modifier = Modifier.size(38.dp)
+                                )
+                            } else {
+                                Text(text = item.icon, fontSize = 32.sp)
+                            }
 
                             Spacer(modifier = Modifier.width(12.dp))
 
@@ -102,15 +109,13 @@ fun BuildMenuBottomSheet(
 
                             val buttonColor = when {
                                 item == BuildingType.DEMOLISH -> Color(0xFFC62828)
-                                item == BuildingType.MOVE -> Color(0xFF0288D1)
-                                item == BuildingType.FARM_EXPANSION && canExpandFarm -> Color(0xFF1565C0)
+                                (item == BuildingType.FARM_EXPANSION && canExpandFarm) -> Color(0xFF1565C0)
                                 isEnabled -> Color(0xFF2E7D32)
                                 else -> Color.Gray
                             }
 
                             val buttonLabel = when (item) {
                                 BuildingType.DEMOLISH -> "Demolish (50%)"
-                                BuildingType.MOVE -> "Move (Free)"
                                 BuildingType.FARM_EXPANSION -> if (canExpandFarm) "$effectiveCost 🪙" else "Max Size"
                                 else -> "$effectiveCost 🪙"
                             }
