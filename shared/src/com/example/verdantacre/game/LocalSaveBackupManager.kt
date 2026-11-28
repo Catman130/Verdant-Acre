@@ -1,5 +1,6 @@
 package com.example.verdantacre.game
 
+import com.example.verdantacre.getCurrentLocalDateKey
 import com.example.verdantacre.getCurrentTimeMillis
 import com.example.verdantacre.model.*
 import com.example.verdantacre.readStorage
@@ -65,6 +66,13 @@ object LocalSaveBackupManager {
             }
         }
         builder.appendLine("FARM_TILES:${tileEntries.joinToString(";")}")
+        builder.appendLine("DAILY_QUEST_DATE:${state.dailyQuestBoard.dateKey}")
+        val questEntries = state.dailyQuestBoard.quests.joinToString(";") { q ->
+            val targetIdToken = q.targetItemId.orEmpty()
+            val claimedFlag = if (q.isClaimed) 1 else 0
+            "${q.id},${q.type.name},$targetIdToken,${q.targetCount},${q.currentProgress},${q.rewardCoins},$claimedFlag"
+        }
+        builder.appendLine("DAILY_QUESTS:$questEntries")
         builder.appendLine("TIMESTAMP:$timestampMillis")
         return builder.toString()
     }
@@ -119,6 +127,8 @@ object LocalSaveBackupManager {
             var farmExpansion: Int? = null
             var hasFarmTiles = false
             var rawFarmTiles = ""
+            var dailyQuestDate: String? = null
+            var rawDailyQuests = ""
 
             for (line in lines) {
                 val parts = line.split(":", limit = 2)
@@ -169,6 +179,8 @@ object LocalSaveBackupManager {
                             hasFarmTiles = true
                             rawFarmTiles = parts[1]
                         }
+                        "DAILY_QUEST_DATE" -> dailyQuestDate = parts[1].trim().takeIf { it.isNotBlank() }
+                        "DAILY_QUESTS" -> rawDailyQuests = parts[1]
                         "TIMESTAMP" -> ts = parts[1].toLongOrNull() ?: 0L
                     }
                 }
@@ -278,20 +290,66 @@ object LocalSaveBackupManager {
             } else {
                 SeasonConfig.rollSeasonalBonusCrops(CropCatalog.ALL_CROPS)
             }
+            val restoredPlayer = Player(
+                coins = coins,
+                xp = xp,
+                level = level,
+                tier = tier,
+                totalCropsSold = cropsSold,
+                currentTierCropsSold = resolvedTierCropsSold
+            )
+            val parsedQuests = buildList {
+                if (rawDailyQuests.isNotBlank()) {
+                    for (entry in rawDailyQuests.split(";")) {
+                        if (entry.isBlank()) continue
+                        val tokens = entry.split(",")
+                        if (tokens.size < 7) continue
+                        val questId = tokens[0].trim()
+                        val questType = try {
+                            DailyQuestType.valueOf(tokens[1].trim())
+                        } catch (_: Exception) {
+                            continue
+                        }
+                        val targetItemId = tokens[2].trim().takeIf { it.isNotBlank() }
+                        val targetCount = tokens[3].toIntOrNull()?.coerceAtLeast(1) ?: continue
+                        val currentProgress = (tokens[4].toIntOrNull() ?: 0).coerceIn(0, targetCount)
+                        val rewardCoins = tokens[5].toLongOrNull()?.coerceAtLeast(10L) ?: continue
+                        val isClaimed = tokens[6].trim() == "1" || tokens[6].trim().equals("true", ignoreCase = true)
+                        val (title, icon) = DailyQuestGenerator.formatTitleForRestoredQuest(
+                            type = questType,
+                            targetItemId = targetItemId,
+                            targetCount = targetCount
+                        )
+                        add(
+                            DailyQuest(
+                                id = questId,
+                                type = questType,
+                                title = title,
+                                icon = icon,
+                                targetItemId = targetItemId,
+                                targetCount = targetCount,
+                                currentProgress = currentProgress,
+                                rewardCoins = rewardCoins,
+                                isClaimed = isClaimed
+                            )
+                        )
+                    }
+                }
+            }
+            val resolvedQuestBoard = if (!dailyQuestDate.isNullOrBlank() && parsedQuests.size == DailyQuestGenerator.DAILY_QUEST_COUNT) {
+                DailyQuestBoard(dateKey = dailyQuestDate, quests = parsedQuests)
+            } else {
+                DailyQuestGenerator.generateForDay(getCurrentLocalDateKey(), restoredPlayer)
+            }
+
             val restoredState = GameState(
-                player = Player(
-                    coins = coins,
-                    xp = xp,
-                    level = level,
-                    tier = tier,
-                    totalCropsSold = cropsSold,
-                    currentTierCropsSold = resolvedTierCropsSold
-                ),
+                player = restoredPlayer,
                 farmGrid = restoredGrid,
                 season = season,
                 seasonTimerSeconds = seasonTimerSeconds,
                 seasonalBonusCrops = resolvedBonusCrops,
                 silo = Silo(maxCapacity = restoredGrid.totalSiloCapacity(), storage = storageMap),
+                dailyQuestBoard = resolvedQuestBoard,
                 toastMessage = "Farm progress restored successfully from backup!",
                 lastSavedTimestampMillis = if (ts > 0L) ts else getCurrentTimeMillis()
             )
@@ -310,17 +368,21 @@ object LocalSaveBackupManager {
     }
 
     fun createDefaultInitialState(): GameState {
+        val starterPlayer = Player(coins = FarmGridConfig.STARTING_COINS, xp = 0, level = 0, tier = 0, totalCropsSold = 0)
         return GameState(
-            player = Player(coins = FarmGridConfig.STARTING_COINS, xp = 0, level = 0, tier = 0, totalCropsSold = 0),
+            player = starterPlayer,
             farmGrid = FarmGridConfig.createBlankFarm(),
             season = Season.SPRING,
             seasonTimerSeconds = SeasonConfig.SEASON_DURATION_SECONDS,
             silo = Silo(maxCapacity = 0),
+            dailyQuestBoard = DailyQuestGenerator.generateForDay(getCurrentLocalDateKey(), starterPlayer),
             selectedTile = null,
             isPlantPickerOpen = false,
+            isAnimalPickerOpen = false,
             isBuildMenuOpen = false,
             isSiloDialogOpen = false,
             isPrestigeDialogOpen = false,
+            isDailyQuestsDialogOpen = false,
             isExpandConfirmOpen = false,
             offlineWelcomeResult = null,
             toastMessage = "Local farm has been reset to a blank starter farm!",

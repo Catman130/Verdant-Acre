@@ -1,30 +1,155 @@
+<?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path android:pathData="M31,63.928c0,0 6.4,-11 12.1,-13.1c7.2,-2.6 26,-1.4 26,-1.4l38.1,38.1L107,108.928l-32,-1L31,63.928z">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:endX="85.84757"
-                android:endY="92.4963"
-                android:startX="42.9492"
-                android:startY="49.59793"
-                android:type="linear">
-                <item
-                    android:color="#44000000"
-                    android:offset="0.0" />
-                <item
-                    android:color="#00000000"
-                    android:offset="1.0" />
-            </gradient>
-        </aapt:attr>
-    </path>
+
+    <!-- Soft Ground Shadow under Barn & Silo -->
+    <path
+        android:fillColor="#381B5E20"
+        android:pathData="M27,73.5 C27,70.8 40,69.5 54,69.5 C68,69.5 81,70.8 81,73.5 C81,76.2 68,77.8 54,77.8 C40,77.8 27,76.2 27,73.5 Z" />
+
+    <!-- === GRAIN SILO (Right-Center) === -->
+    <!-- Silo Dome Top Finial -->
+    <path
+        android:fillColor="#78909C"
+        android:pathData="M67.5,29.5m-1.8,0a1.8,1.8 0,1 1,3.6 0a1.8,1.8 0,1 1,-3.6 0" />
+
+    <!-- Silo Metallic Dome -->
+    <path
+        android:fillColor="#CFD8DC"
+        android:pathData="M59.5,41 C59.5,34.5 63,31 67.5,31 C72,31 75.5,34.5 75.5,41 Z" />
+    <!-- Dome Right Shading -->
+    <path
+        android:fillColor="#B0BEC5"
+        android:pathData="M67.5,31 C72,31 75.5,34.5 75.5,41 L69.5,41 C69.5,36.2 68.7,32.6 67.5,31 Z" />
+    <!-- Dome Specular Highlight -->
+    <path
+        android:fillColor="#ECEFF1"
+        android:pathData="M62,39.5 C62.3,35.6 64.2,33.2 66.2,32.7 C65,34.3 64.2,36.8 64.1,39.5 Z" />
+
+    <!-- Silo Tower Body -->
+    <path
+        android:fillColor="#ECEFF1"
+        android:pathData="M60.2,41 L74.8,41 L74.8,73.5 L60.2,73.5 Z" />
+    <!-- Silo Right Shading -->
+    <path
+        android:fillColor="#B0BEC5"
+        android:pathData="M69.2,41 L74.8,41 L74.8,73.5 L69.2,73.5 Z" />
+    <!-- Silo Left Highlight Strip -->
     <path
         android:fillColor="#FFFFFF"
-        android:fillType="nonZero"
-        android:pathData="M65.3,45.828l3.8,-6.6c0.2,-0.4 0.1,-0.9 -0.3,-1.1c-0.4,-0.2 -0.9,-0.1 -1.1,0.3l-3.9,6.7c-6.3,-2.8 -13.4,-2.8 -19.7,0l-3.9,-6.7c-0.2,-0.4 -0.7,-0.5 -1.1,-0.3C38.8,38.328 38.7,38.828 38.9,39.228l3.8,6.6C36.2,49.428 31.7,56.028 31,63.928h46C76.3,56.028 71.8,49.428 65.3,45.828zM43.4,57.328c-0.8,0 -1.5,-0.5 -1.8,-1.2c-0.3,-0.7 -0.1,-1.5 0.4,-2.1c0.5,-0.5 1.4,-0.7 2.1,-0.4c0.7,0.3 1.2,1 1.2,1.8C45.3,56.528 44.5,57.328 43.4,57.328L43.4,57.328zM64.6,57.328c-0.8,0 -1.5,-0.5 -1.8,-1.2s-0.1,-1.5 0.4,-2.1c0.5,-0.5 1.4,-0.7 2.1,-0.4c0.7,0.3 1.2,1 1.2,1.8C66.5,56.528 65.6,57.328 64.6,57.328L64.6,57.328z"
-        android:strokeWidth="1"
-        android:strokeColor="#00000000" />
+        android:fillAlpha="0.65"
+        android:pathData="M61.8,41.5 L63.8,41.5 L63.8,73 L61.8,73 Z" />
+
+    <!-- Silo Horizontal Steel Bands -->
+    <path
+        android:fillColor="#607D8B"
+        android:pathData="M59.2,40.4 L75.8,40.4 L75.8,42.3 L59.2,42.3 Z" />
+    <path
+        android:fillColor="#78909C"
+        android:pathData="M60.2,49.5 L74.8,49.5 L74.8,51.1 L60.2,51.1 Z" />
+    <path
+        android:fillColor="#78909C"
+        android:pathData="M60.2,58 L74.8,58 L74.8,59.6 L60.2,59.6 Z" />
+    <path
+        android:fillColor="#78909C"
+        android:pathData="M60.2,66.2 L74.8,66.2 L74.8,67.8 L60.2,67.8 Z" />
+
+    <!-- Silo Base Foundation -->
+    <path
+        android:fillColor="#546E7A"
+        android:pathData="M59.2,72.2 L75.8,72.2 L75.8,74.2 L59.2,74.2 Z" />
+    <!-- Silo Hatch Door -->
+    <path
+        android:fillColor="#455A64"
+        android:pathData="M65.2,67.8 L69.8,67.8 L69.8,72.6 L65.2,72.6 Z" />
+
+    <!-- === CLASSIC RED GAMBREL BARN (Left-Center) === -->
+    <!-- Barn Wall Shadow / Base -->
+    <path
+        android:fillColor="#B71C1C"
+        android:pathData="M31.5,52 L61.5,52 L61.5,74 L31.5,74 Z" />
+    <!-- Barn Main Front Facade (Gambrel Shape) -->
+    <path
+        android:fillColor="#D32F2F"
+        android:pathData="M46.5,38.4 L57.5,43.8 L61.8,53.5 L61.8,74 L31.2,74 L31.2,53.5 L35.5,43.8 Z" />
+    <!-- Subtle Vertical Barn Plank Lines -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M36,53 L36,73.5 M57,53 L57,73.5"
+        android:strokeWidth="0.9"
+        android:strokeColor="#B71C1C" />
+
+    <!-- Barn Gambrel Roof -->
+    <path
+        android:fillColor="#4E342E"
+        android:pathData="M46.5,35.5 L58.8,41.6 L64.2,52.8 L61.2,54.2 L56.4,44.2 L46.5,39.3 L36.6,44.2 L31.8,54.2 L28.8,52.8 L34.2,41.6 Z" />
+    <!-- Crisp White Roof Trim Accent -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M30.5,53.4 L35.5,43.2 L46.5,37.8 L57.5,43.2 L62.5,53.4"
+        android:strokeWidth="1.5"
+        android:strokeColor="#FFF8E1"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+
+    <!-- Barn Foundation Trim -->
+    <path
+        android:fillColor="#5D4037"
+        android:pathData="M30.5,72.4 L62.5,72.4 L62.5,74.4 L30.5,74.4 Z" />
+
+    <!-- Hayloft Window -->
+    <path
+        android:fillColor="#FFF8E1"
+        android:pathData="M42.5,44.2 L50.5,44.2 L50.5,51.2 L42.5,51.2 Z" />
+    <path
+        android:fillColor="#4E342E"
+        android:pathData="M43.8,45.5 L49.2,45.5 L49.2,49.9 L43.8,49.9 Z" />
+
+    <!-- Double Barn Door with White X-Brace -->
+    <path
+        android:fillColor="#FFF8E1"
+        android:pathData="M38.5,56.8 L54.5,56.8 L54.5,73.5 L38.5,73.5 Z" />
+    <path
+        android:fillColor="#B71C1C"
+        android:pathData="M40.2,58.5 L52.8,58.5 L52.8,72.4 L40.2,72.4 Z" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M40.4,58.7 L52.6,72.2 M52.6,58.7 L40.4,72.2 M46.5,58.5 L46.5,72.4"
+        android:strokeWidth="1.55"
+        android:strokeColor="#FFF8E1"
+        android:strokeLineCap="round" />
+
+    <!-- === VERDANT SPROUT & GOLDEN WHEAT ACCENT (Bottom-Center) === -->
+    <!-- Small Soil Mound -->
+    <path
+        android:fillColor="#5D4037"
+        android:pathData="M46,81.5 C46,78.8 49.6,77.2 54,77.2 C58.4,77.2 62,78.8 62,81.5 Z" />
+    <!-- Sprout Stem -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,79.5 L54,71.5"
+        android:strokeWidth="2.1"
+        android:strokeColor="#1B5E20"
+        android:strokeLineCap="round" />
+    <!-- Left Lush Green Leaf -->
+    <path
+        android:fillColor="#8BC34A"
+        android:pathData="M53.5,76.8 C47.5,76.8 43.2,73.2 43.5,68.8 C48.2,68.5 52.8,71.8 53.5,76.8 Z" />
+    <path
+        android:fillColor="#C5E1A5"
+        android:pathData="M52.3,75.5 C48.5,74.8 45.8,72.5 45.2,70.2 C48.2,70.6 51.0,72.8 52.3,75.5 Z" />
+    <!-- Right Lush Green Leaf -->
+    <path
+        android:fillColor="#66BB6A"
+        android:pathData="M54.5,76.8 C60.5,76.8 64.8,73.2 64.5,68.8 C59.8,68.5 55.2,71.8 54.5,76.8 Z" />
+    <!-- Golden Harvest Bud / Wheat Crown -->
+    <path
+        android:fillColor="#FFD54F"
+        android:pathData="M54,66.2 C56.2,68 56.6,71.2 54,73.2 C51.4,71.2 51.8,68 54,66.2 Z" />
+    <path
+        android:fillColor="#FFF59D"
+        android:pathData="M53.5,67.6 C54.5,68.8 54.5,70.6 53.5,71.6 C52.7,70.6 52.7,68.8 53.5,67.6 Z" />
 </vector>

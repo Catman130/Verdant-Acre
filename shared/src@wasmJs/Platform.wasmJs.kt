@@ -13,7 +13,21 @@ actual fun getPlatform(): Platform = WasmPlatform()
 private fun nowDouble(): Double = js("Date.now()")
 
 @OptIn(ExperimentalWasmJsInterop::class)
+private fun localDateKeyJs(): String = js(
+    """{
+        const d = new Date();
+        const y = d.getFullYear();
+        const m = String(d.getMonth() + 1).padStart(2, '0');
+        const day = String(d.getDate()).padStart(2, '0');
+        return y + '-' + m + '-' + day;
+    }"""
+)
+
+@OptIn(ExperimentalWasmJsInterop::class)
 actual fun getCurrentTimeMillis(): Long = nowDouble().toLong()
+
+@OptIn(ExperimentalWasmJsInterop::class)
+actual fun getCurrentLocalDateKey(): String = localDateKeyJs()
 
 @OptIn(ExperimentalWasmJsInterop::class)
 private fun browserWriteStorage(key: String, value: String): Boolean = js(

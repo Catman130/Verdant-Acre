@@ -8,6 +8,7 @@ interface Platform {
 
 expect fun getPlatform(): Platform
 expect fun getCurrentTimeMillis(): Long
+expect fun getCurrentLocalDateKey(): String
 
 expect fun writeStorage(key: String, value: String)
 expect fun readStorage(key: String): String?

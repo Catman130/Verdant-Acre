@@ -6,6 +6,7 @@ import java.awt.datatransfer.StringSelection
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.time.LocalDate
 
 class JVMPlatform : Platform {
     override val name: String = "Java ${System.getProperty("java.version")}"
@@ -13,6 +14,7 @@ class JVMPlatform : Platform {
 
 actual fun getPlatform(): Platform = JVMPlatform()
 actual fun getCurrentTimeMillis(): Long = System.currentTimeMillis()
+actual fun getCurrentLocalDateKey(): String = LocalDate.now().toString()
 
 private fun jvmStorageDir(): File {
     val home = System.getProperty("user.home").orEmpty()

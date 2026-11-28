@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.Context
 import android.os.Build
 import androidx.compose.ui.platform.ClipEntry
+import java.util.Calendar
 
 class AndroidPlatform : Platform {
     override val name: String = "Android ${Build.VERSION.SDK_INT}"
@@ -11,6 +12,13 @@ class AndroidPlatform : Platform {
 
 actual fun getPlatform(): Platform = AndroidPlatform()
 actual fun getCurrentTimeMillis(): Long = System.currentTimeMillis()
+actual fun getCurrentLocalDateKey(): String {
+    val cal = Calendar.getInstance()
+    val year = cal.get(Calendar.YEAR)
+    val month = (cal.get(Calendar.MONTH) + 1).toString().padStart(2, '0')
+    val day = cal.get(Calendar.DAY_OF_MONTH).toString().padStart(2, '0')
+    return "$year-$month-$day"
+}
 
 private const val PREFS_NAME = "verdant_acre_storage"
 private var appContext: Context? = null

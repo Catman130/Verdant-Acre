@@ -131,20 +131,31 @@ object FarmGridConfig {
         return (currentExpansionLevel + 1) * 500L
     }
 
+    fun getSprinklerAffectedCoordinates(
+        farmGrid: FarmGrid,
+        sprinklerTile: FarmTile
+    ): Set<Pair<Int, Int>> {
+        val sprinkler = sprinklerTile.structure as? TileStructure.Sprinkler ?: return emptySet()
+        val range = sprinkler.range
+        val affected = mutableSetOf<Pair<Int, Int>>()
+        for (dy in -range..range) {
+            for (dx in -range..range) {
+                val nx = sprinklerTile.x + dx
+                val ny = sprinklerTile.y + dy
+                if (nx in 0 until farmGrid.size && ny in 0 until farmGrid.size) {
+                    affected.add(nx to ny)
+                }
+            }
+        }
+        return affected
+    }
+
     fun getWateredCoordinates(farmGrid: FarmGrid): Set<Pair<Int, Int>> {
         val watered = mutableSetOf<Pair<Int, Int>>()
         for (row in farmGrid.tiles) {
             for (tile in row) {
-                val sprinkler = tile.structure as? TileStructure.Sprinkler ?: continue
-                val range = sprinkler.range
-                for (dy in -range..range) {
-                    for (dx in -range..range) {
-                        val nx = tile.x + dx
-                        val ny = tile.y + dy
-                        if (nx in 0 until farmGrid.size && ny in 0 until farmGrid.size) {
-                            watered.add(nx to ny)
-                        }
-                    }
+                if (tile.structure is TileStructure.Sprinkler) {
+                    watered.addAll(getSprinklerAffectedCoordinates(farmGrid, tile))
                 }
             }
         }

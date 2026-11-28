@@ -2,6 +2,7 @@ package com.example.verdantacre.game
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.verdantacre.getCurrentLocalDateKey
 import com.example.verdantacre.getCurrentTimeMillis
 import com.example.verdantacre.model.*
 import kotlinx.coroutines.Job
@@ -29,6 +30,10 @@ data class GameState(
     val seasonTimerSeconds: Int = SeasonConfig.SEASON_DURATION_SECONDS,
     val seasonalBonusCrops: Set<String> = SeasonConfig.rollSeasonalBonusCrops(CropCatalog.ALL_CROPS),
     val silo: Silo = Silo(maxCapacity = 0),
+    val dailyQuestBoard: DailyQuestBoard = DailyQuestGenerator.generateForDay(
+        dateKey = getCurrentLocalDateKey(),
+        player = Player(coins = FarmGridConfig.STARTING_COINS, xp = 0, level = 0)
+    ),
     val selectedTile: FarmTile? = null,
     val isPlantPickerOpen: Boolean = false,
     val isAnimalPickerOpen: Boolean = false,
@@ -36,6 +41,7 @@ data class GameState(
     val isSiloDialogOpen: Boolean = false,
     val isPrestigeDialogOpen: Boolean = false,
     val isBackupDialogOpen: Boolean = false,
+    val isDailyQuestsDialogOpen: Boolean = false,
     val isLocalResetConfirmOpen: Boolean = false,
     val isExpandConfirmOpen: Boolean = false,
     val backupPayloadCode: String = "",
@@ -48,10 +54,18 @@ data class GameState(
 
 class GameViewModel(
     autoLoad: Boolean = true,
-    startLoop: Boolean = true
+    startLoop: Boolean = true,
+    private val dateProvider: () -> String = { getCurrentLocalDateKey() }
 ) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(GameState())
+    private val _uiState = MutableStateFlow(
+        GameState(
+            dailyQuestBoard = DailyQuestGenerator.generateForDay(
+                dateKey = dateProvider(),
+                player = Player(coins = FarmGridConfig.STARTING_COINS, xp = 0, level = 0)
+            )
+        )
+    )
     val uiState: StateFlow<GameState> = _uiState.asStateFlow()
 
     private var gameLoopJob: Job? = null
@@ -62,6 +76,7 @@ class GameViewModel(
         if (autoLoad) {
             loadAutoSaveIfPresent()
         }
+        refreshDailyQuestsIfNeeded(saveOnRefresh = false)
         if (startLoop) {
             startRealTimeLoop()
         }
@@ -74,6 +89,19 @@ class GameViewModel(
             _uiState.value = restoredState
             if (restoredState.lastSavedTimestampMillis > 0L) {
                 processOfflineTime(restoredState.lastSavedTimestampMillis, getCurrentTimeMillis())
+            }
+            refreshDailyQuestsIfNeeded(saveOnRefresh = true)
+        }
+    }
+
+    fun refreshDailyQuestsIfNeeded(saveOnRefresh: Boolean = true) {
+        val today = dateProvider()
+        val current = _uiState.value
+        if (current.dailyQuestBoard.dateKey != today || current.dailyQuestBoard.quests.size != DailyQuestGenerator.DAILY_QUEST_COUNT) {
+            val freshBoard = DailyQuestGenerator.generateForDay(today, current.player)
+            _uiState.update { it.copy(dailyQuestBoard = freshBoard) }
+            if (saveOnRefresh) {
+                saveNow()
             }
         }
     }
@@ -97,6 +125,7 @@ class GameViewModel(
         if (lastSaved > 0L) {
             processOfflineTime(lastSaved, getCurrentTimeMillis())
         }
+        refreshDailyQuestsIfNeeded(saveOnRefresh = true)
     }
 
     override fun onCleared() {
@@ -169,11 +198,19 @@ class GameViewModel(
                 else -> placement
             }
 
+            val today = dateProvider()
+            val refreshedQuests = if (currentState.dailyQuestBoard.dateKey != today) {
+                DailyQuestGenerator.generateForDay(today, currentState.player)
+            } else {
+                currentState.dailyQuestBoard
+            }
+
             currentState.copy(
                 seasonTimerSeconds = newSeasonTimer,
                 season = newSeason,
                 seasonalBonusCrops = newBonusCrops,
                 farmGrid = updatedGrid,
+                dailyQuestBoard = refreshedQuests,
                 selectedTile = updatedSelected,
                 activePlacement = updatedPlacement
             )
@@ -187,6 +224,10 @@ class GameViewModel(
 
     fun selectTile(tile: FarmTile) {
         _uiState.update { it.copy(selectedTile = tile) }
+    }
+
+    fun clearSelectedTile() {
+        _uiState.update { it.copy(selectedTile = null) }
     }
 
     fun onTileClick(tile: FarmTile) {
@@ -212,6 +253,15 @@ class GameViewModel(
             is TileStructure.SiloBuilding -> {
                 selectTile(tile)
                 openSiloDialog()
+                return
+            }
+            is TileStructure.Sprinkler -> {
+                val alreadySelected = state.selectedTile?.x == tile.x && state.selectedTile.y == tile.y
+                if (alreadySelected) {
+                    clearSelectedTile()
+                } else {
+                    selectTile(tile)
+                }
                 return
             }
             else -> {}
@@ -375,6 +425,7 @@ class GameViewModel(
             st.copy(
                 player = st.player.spendCoins(crop.seedCost),
                 farmGrid = updatedGrid,
+                dailyQuestBoard = applyCropPlantProgress(st.dailyQuestBoard, 1),
                 selectedTile = updatedGrid.getTile(target.x, target.y),
                 toastMessage = "Planted ${crop.name} (-${crop.seedCost} 🪙)!"
             )
@@ -503,6 +554,95 @@ class GameViewModel(
         _uiState.update { it.copy(isPrestigeDialogOpen = true) }
     }
 
+    fun openDailyQuestsDialog() {
+        refreshDailyQuestsIfNeeded(saveOnRefresh = false)
+        _uiState.update { it.copy(isDailyQuestsDialogOpen = true) }
+    }
+
+    fun closeDailyQuestsDialog() {
+        _uiState.update { it.copy(isDailyQuestsDialogOpen = false) }
+    }
+
+    fun claimDailyQuest(questId: String) {
+        val state = _uiState.value
+        val quest = state.dailyQuestBoard.quests.firstOrNull { it.id == questId } ?: return
+        if (!quest.canClaim) return
+
+        val updatedBoard = state.dailyQuestBoard.updateQuests { q ->
+            if (q.id == questId) q.markClaimed() else q
+        }
+        _uiState.update {
+            it.copy(
+                player = it.player.addCoins(quest.rewardCoins),
+                dailyQuestBoard = updatedBoard,
+                toastMessage = "Quest complete! Claimed +${quest.rewardCoins} 🪙!"
+            )
+        }
+        saveNow()
+    }
+
+    fun claimAllCompletedDailyQuests() {
+        val state = _uiState.value
+        val claimable = state.dailyQuestBoard.quests.filter { it.canClaim }
+        if (claimable.isEmpty()) return
+
+        val totalReward = claimable.sumOf { it.rewardCoins }
+        val updatedBoard = state.dailyQuestBoard.updateQuests { q ->
+            if (q.canClaim) q.markClaimed() else q
+        }
+        _uiState.update {
+            it.copy(
+                player = it.player.addCoins(totalReward),
+                dailyQuestBoard = updatedBoard,
+                toastMessage = "Claimed ${claimable.size} daily quest(s) for +$totalReward 🪙!"
+            )
+        }
+        saveNow()
+    }
+
+    private fun applyCropPlantProgress(board: DailyQuestBoard, count: Int): DailyQuestBoard {
+        if (count <= 0) return board
+        return board.updateQuests { q ->
+            if (q.type == DailyQuestType.PLANT_CROPS) q.withAddedProgress(count) else q
+        }
+    }
+
+    private fun applyHarvestProgress(
+        board: DailyQuestBoard,
+        harvestedCropsById: Map<String, Int>,
+        harvestedAnimalProducts: Int
+    ): DailyQuestBoard {
+        val totalCrops = harvestedCropsById.values.sum()
+        if (totalCrops <= 0 && harvestedAnimalProducts <= 0) return board
+        return board.updateQuests { q ->
+            when (q.type) {
+                DailyQuestType.HARVEST_CROPS -> q.withAddedProgress(totalCrops)
+                DailyQuestType.HARVEST_SPECIFIC_CROP -> {
+                    val specificCount = q.targetItemId?.let { harvestedCropsById[it] } ?: 0
+                    q.withAddedProgress(specificCount)
+                }
+                DailyQuestType.HARVEST_ANIMAL_PRODUCTS -> q.withAddedProgress(harvestedAnimalProducts)
+                else -> q
+            }
+        }
+    }
+
+    private fun applySellProgress(
+        board: DailyQuestBoard,
+        itemsSold: Int,
+        coinsEarned: Long
+    ): DailyQuestBoard {
+        if (itemsSold <= 0 && coinsEarned <= 0L) return board
+        val coinsDelta = coinsEarned.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        return board.updateQuests { q ->
+            when (q.type) {
+                DailyQuestType.SELL_ITEMS -> q.withAddedProgress(itemsSold)
+                DailyQuestType.EARN_COINS -> q.withAddedProgress(coinsDelta)
+                else -> q
+            }
+        }
+    }
+
     fun closePrestigeDialog() {
         _uiState.update { it.copy(isPrestigeDialogOpen = false) }
     }
@@ -626,6 +766,7 @@ class GameViewModel(
             st.copy(
                 player = st.player.spendCoins(totalCost),
                 farmGrid = updatedGrid,
+                dailyQuestBoard = applyCropPlantProgress(st.dailyQuestBoard, plantedCount),
                 isPlantPickerOpen = st.isPlantPickerOpen && remainingEmptyPlots > 0,
                 toastMessage = "Planted $plantedCount x ${crop.name} (-$totalCost 🪙)!"
             )
@@ -729,6 +870,8 @@ class GameViewModel(
         var currentSilo = state.silo
         var currentPlayer = state.player
         var harvestedCount = 0
+        val harvestedCropsById = mutableMapOf<String, Int>()
+        var harvestedAnimalProducts = 0
 
         val updatedTiles = state.farmGrid.tiles.map { row ->
             row.map { tile ->
@@ -740,6 +883,7 @@ class GameViewModel(
                                 currentSilo = currentSilo.addItem(crop.id, 1)
                                 currentPlayer = currentPlayer.addXp(crop.xpReward)
                                 harvestedCount++
+                                harvestedCropsById[crop.id] = (harvestedCropsById[crop.id] ?: 0) + 1
                                 tile.copy(structure = TileStructure.CropPlot(crop = null, growthProgressSec = 0f, isWatered = struct.isWatered))
                             } else tile
                         } else tile
@@ -751,6 +895,7 @@ class GameViewModel(
                                 currentSilo = currentSilo.addItem(animal.id, 1)
                                 currentPlayer = currentPlayer.addXp(animal.xpReward)
                                 harvestedCount++
+                                harvestedAnimalProducts++
                                 tile.copy(structure = struct.copy(produceProgressSec = 0f))
                             } else tile
                         } else tile
@@ -770,6 +915,11 @@ class GameViewModel(
                 farmGrid = it.farmGrid.copy(tiles = updatedTiles),
                 silo = currentSilo,
                 player = currentPlayer,
+                dailyQuestBoard = applyHarvestProgress(
+                    it.dailyQuestBoard,
+                    harvestedCropsById = harvestedCropsById,
+                    harvestedAnimalProducts = harvestedAnimalProducts
+                ),
                 toastMessage = "Harvested $harvestedCount item(s) into Silo!"
             )
         }
@@ -805,6 +955,11 @@ class GameViewModel(
                         farmGrid = updatedGrid,
                         silo = newSilo,
                         player = newPlayer,
+                        dailyQuestBoard = applyHarvestProgress(
+                            it.dailyQuestBoard,
+                            harvestedCropsById = mapOf(crop.id to 1),
+                            harvestedAnimalProducts = 0
+                        ),
                         selectedTile = updatedGrid.getTile(tile.x, tile.y),
                         toastMessage = "Harvested ${crop.name}! Stored in Silo."
                     )
@@ -837,6 +992,11 @@ class GameViewModel(
                         farmGrid = updatedGrid,
                         silo = newSilo,
                         player = newPlayer,
+                        dailyQuestBoard = applyHarvestProgress(
+                            it.dailyQuestBoard,
+                            harvestedCropsById = emptyMap(),
+                            harvestedAnimalProducts = 1
+                        ),
                         selectedTile = updatedGrid.getTile(tile.x, tile.y),
                         toastMessage = "Harvested ${animal.productName}! Stored in Silo."
                     )
@@ -960,6 +1120,7 @@ class GameViewModel(
                 toastMessage = "Farm progress restored from local backup file!"
             )
         }
+        refreshDailyQuestsIfNeeded(saveOnRefresh = false)
         saveNow()
     }
 
@@ -977,6 +1138,7 @@ class GameViewModel(
                 toastMessage = "Farm progress restored from backup code!"
             )
         }
+        refreshDailyQuestsIfNeeded(saveOnRefresh = false)
         saveNow()
     }
 
@@ -990,6 +1152,10 @@ class GameViewModel(
 
     fun confirmResetLocalFarm() {
         val defaultState = LocalSaveBackupManager.createDefaultInitialState().copy(
+            dailyQuestBoard = DailyQuestGenerator.generateForDay(
+                dateKey = dateProvider(),
+                player = Player(coins = FarmGridConfig.STARTING_COINS, xp = 0, level = 0)
+            ),
             isLocalResetConfirmOpen = false,
             isBackupDialogOpen = false,
             toastMessage = "Local farm has been reset to a blank starter farm!"
@@ -1028,6 +1194,7 @@ class GameViewModel(
             it.copy(
                 silo = newSilo,
                 player = newPlayer,
+                dailyQuestBoard = applySellProgress(it.dailyQuestBoard, actualQuantity, totalEarned),
                 toastMessage = "Sold $actualQuantity x $itemName for $totalEarned coins$bonusText"
             )
         }
@@ -1042,6 +1209,7 @@ class GameViewModel(
         }
 
         var totalCoins = 0L
+        var totalItemsSold = 0
         var newPlayer = state.player
         for ((itemId, qty) in state.silo.storage) {
             val crop = CropCatalog.getCropById(itemId)
@@ -1052,6 +1220,7 @@ class GameViewModel(
             val sellMultiplier = if (crop != null) state.player.cropSellBonusMultiplier else 1.0f
             val unitPrice = (basePrice * seasonalMultiplier * sellMultiplier).toLong().coerceAtLeast(1L)
             totalCoins += unitPrice * qty
+            totalItemsSold += qty
             if (crop != null) {
                 newPlayer = newPlayer.incrementCropsSold(qty, crop.tier)
             }
@@ -1064,6 +1233,7 @@ class GameViewModel(
             it.copy(
                 silo = newSilo,
                 player = newPlayer,
+                dailyQuestBoard = applySellProgress(it.dailyQuestBoard, totalItemsSold, totalCoins),
                 toastMessage = "Sold all Silo inventory for $totalCoins coins!"
             )
         }

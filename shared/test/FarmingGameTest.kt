@@ -750,4 +750,158 @@ class FarmingGameTest {
         assertEquals(3, vmPartialAnimals.getEmptyAnimalPensCount())
         assertTrue(vmPartialAnimals.uiState.value.isAnimalPickerOpen)
     }
+
+    @Test
+    fun testDailyQuestsGenerationRolloverProgressClaimAndPersistence() {
+        val player = Player(coins = 1500, level = 0, tier = 0)
+        val day1Board = DailyQuestGenerator.generateForDay("2026-11-28", player)
+        assertEquals("2026-11-28", day1Board.dateKey)
+        assertEquals(3, day1Board.quests.size)
+        assertEquals(3, day1Board.quests.map { it.type }.toSet().size)
+        for (quest in day1Board.quests) {
+            assertTrue(quest.rewardCoins > 0L)
+            if (quest.type == DailyQuestType.HARVEST_SPECIFIC_CROP) {
+                val crop = CropCatalog.getCropById(quest.targetItemId!!)!!
+                assertTrue(player.level >= crop.unlockLevel, "Daily quest crop must be unlocked")
+            }
+        }
+
+        // Test day rollover + deterministic quest progress, claiming, and double-claim prevention
+        var fakeDate = "2026-11-28"
+        val vm = GameViewModel(autoLoad = false, startLoop = false, dateProvider = { fakeDate })
+        assertEquals("2026-11-28", vm.uiState.value.dailyQuestBoard.dateKey)
+        assertEquals(3, vm.uiState.value.dailyQuestBoard.quests.size)
+
+        // Advance day and verify automatic rollover to 3 fresh quests
+        fakeDate = "2026-11-29"
+        vm.refreshDailyQuestsIfNeeded(saveOnRefresh = false)
+        assertEquals("2026-11-29", vm.uiState.value.dailyQuestBoard.dateKey)
+        assertEquals(3, vm.uiState.value.dailyQuestBoard.quests.size)
+
+        // Inject known quests via backup import to verify plant, harvest, sell tracking & claiming
+        val knownBoard = DailyQuestBoard(
+            dateKey = "2026-11-29",
+            quests = listOf(
+                DailyQuest(
+                    id = "q_plant",
+                    type = DailyQuestType.PLANT_CROPS,
+                    title = "Plant 2 crops",
+                    icon = "🌱",
+                    targetCount = 2,
+                    rewardCoins = 250L
+                ),
+                DailyQuest(
+                    id = "q_harvest",
+                    type = DailyQuestType.HARVEST_SPECIFIC_CROP,
+                    title = "Harvest 1 Wheat",
+                    icon = "🌾",
+                    targetItemId = "wheat",
+                    targetCount = 1,
+                    rewardCoins = 180L
+                ),
+                DailyQuest(
+                    id = "q_sell",
+                    type = DailyQuestType.SELL_ITEMS,
+                    title = "Sell 1 items from Silo",
+                    icon = "🧺",
+                    targetCount = 1,
+                    rewardCoins = 200L
+                )
+            )
+        )
+        val wheat = CropCatalog.getCropById("wheat")!!
+        val seededGrid = FarmGridConfig.createBlankFarm()
+            .updateTile(0, 0) { it.copy(structure = TileStructure.SiloBuilding(level = 1)) }
+            .updateTile(0, 1) { it.copy(structure = TileStructure.CropPlot()) }
+            .updateTile(0, 2) { it.copy(structure = TileStructure.CropPlot()) }
+            .updateTile(1, 0) { it.copy(structure = TileStructure.CropPlot(crop = wheat, growthProgressSec = wheat.growthTimeSeconds.toFloat())) }
+        val seededState = GameState(
+            player = Player(coins = 500, level = 0, tier = 0),
+            farmGrid = seededGrid,
+            silo = Silo(maxCapacity = 50),
+            dailyQuestBoard = knownBoard
+        )
+        val payload = LocalSaveBackupManager.exportBackupPayload(seededState)
+        assertTrue(payload.contains("DAILY_QUEST_DATE:2026-11-29"))
+        assertTrue(payload.contains("DAILY_QUESTS:"))
+
+        vm.importFarmBackupFromPayload(payload)
+        assertEquals(3, vm.uiState.value.dailyQuestBoard.quests.size)
+        assertEquals("2026-11-29", vm.uiState.value.dailyQuestBoard.dateKey)
+
+        // 1. Plant 2 wheat -> completes q_plant
+        vm.plantAllCrops(wheat)
+        val afterPlant = vm.uiState.value.dailyQuestBoard.quests.first { it.id == "q_plant" }
+        assertEquals(2, afterPlant.currentProgress)
+        assertTrue(afterPlant.canClaim)
+
+        // 2. Harvest ready wheat -> completes q_harvest
+        vm.harvestAllReady()
+        val afterHarvest = vm.uiState.value.dailyQuestBoard.quests.first { it.id == "q_harvest" }
+        assertEquals(1, afterHarvest.currentProgress)
+        assertTrue(afterHarvest.canClaim)
+
+        // 3. Sell wheat from silo -> completes q_sell
+        vm.sellAllSilo()
+        val afterSell = vm.uiState.value.dailyQuestBoard.quests.first { it.id == "q_sell" }
+        assertEquals(1, afterSell.currentProgress)
+        assertTrue(afterSell.canClaim)
+        assertEquals(3, vm.uiState.value.dailyQuestBoard.unclaimedCompletedCount)
+
+        // Claim individual quest and ensure double-claim does nothing
+        val coinsBeforeClaim = vm.uiState.value.player.coins
+        vm.claimDailyQuest("q_plant")
+        assertEquals(coinsBeforeClaim + 250L, vm.uiState.value.player.coins)
+        vm.claimDailyQuest("q_plant")
+        assertEquals(coinsBeforeClaim + 250L, vm.uiState.value.player.coins)
+
+        // Claim remaining quests with Claim All
+        vm.claimAllCompletedDailyQuests()
+        assertEquals(coinsBeforeClaim + 250L + 180L + 200L, vm.uiState.value.player.coins)
+        assertTrue(vm.uiState.value.dailyQuestBoard.allClaimed)
+        assertEquals(0, vm.uiState.value.dailyQuestBoard.unclaimedCompletedCount)
+
+        // Verify claimed quest state round-trips through backup serialization
+        val roundTripped = LocalSaveBackupManager.importSaveFromPayload(
+            LocalSaveBackupManager.exportBackupPayload(vm.uiState.value)
+        ).getOrThrow()
+        assertTrue(roundTripped.dailyQuestBoard.allClaimed)
+    }
+
+    @Test
+    fun testSprinklerAffectedAreaAndClickToggle() {
+        val grid = FarmGridConfig.createBlankFarm()
+            .updateTile(2, 2) { it.copy(structure = TileStructure.Sprinkler(range = 1)) }
+            .updateTile(0, 0) { it.copy(structure = TileStructure.Sprinkler(range = 1)) }
+
+        // Center sprinkler covers full 3x3 = 9 tiles
+        val centerTile = grid.getTile(2, 2)!!
+        val centerArea = FarmGridConfig.getSprinklerAffectedCoordinates(grid, centerTile)
+        assertEquals(9, centerArea.size)
+        assertTrue(centerArea.contains(1 to 1))
+        assertTrue(centerArea.contains(3 to 3))
+        assertFalse(centerArea.contains(0 to 0))
+
+        // Corner sprinkler clamps to 2x2 = 4 in-bounds tiles
+        val cornerTile = grid.getTile(0, 0)!!
+        val cornerArea = FarmGridConfig.getSprinklerAffectedCoordinates(grid, cornerTile)
+        assertEquals(setOf(0 to 0, 1 to 0, 0 to 1, 1 to 1), cornerArea)
+
+        // Clicking a sprinkler selects it; clicking the same sprinkler again clears selection
+        val vm = GameViewModel(autoLoad = false, startLoop = false)
+        vm.enterPlacementMode(PlacementSelection.Build(BuildingType.SPRINKLER))
+        vm.onTileClick(vm.uiState.value.farmGrid.getTile(2, 2)!!)
+        vm.cancelPlacementMode()
+
+        val placedSprinkler = vm.uiState.value.farmGrid.getTile(2, 2)!!
+        // Clear selection first, then click sprinkler to toggle on, then click again to toggle off
+        vm.clearSelectedTile()
+        assertNull(vm.uiState.value.selectedTile)
+
+        vm.onTileClick(placedSprinkler)
+        assertEquals(2 to 2, vm.uiState.value.selectedTile?.let { it.x to it.y })
+
+        vm.onTileClick(placedSprinkler)
+        assertNull(vm.uiState.value.selectedTile)
+    }
 }

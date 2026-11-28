@@ -50,6 +50,8 @@ fun FarmScreen(viewModel: GameViewModel) {
                 seasonTimerSec = state.seasonTimerSeconds,
                 seasonalBonusCrops = state.seasonalBonusCrops,
                 silo = state.silo,
+                unclaimedQuestsCount = state.dailyQuestBoard.unclaimedCompletedCount,
+                onOpenQuests = { viewModel.openDailyQuestsDialog() },
                 onOpenSilo = { viewModel.openSiloDialog() },
                 onOpenPrestige = { viewModel.openPrestigeDialog() },
                 onOpenBackup = { viewModel.openBackupDialog() }
@@ -146,6 +148,7 @@ fun FarmScreen(viewModel: GameViewModel) {
                     moveSourceTile = moveSourceTile,
                     seasonalBonusCrops = state.seasonalBonusCrops,
                     onTileClick = { tile -> viewModel.onTileClick(tile) },
+                    onDismissSprinklerHighlight = { viewModel.clearSelectedTile() },
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
@@ -232,6 +235,15 @@ fun FarmScreen(viewModel: GameViewModel) {
         )
     }
 
+    if (state.isDailyQuestsDialogOpen) {
+        DailyQuestsDialog(
+            questBoard = state.dailyQuestBoard,
+            onDismiss = { viewModel.closeDailyQuestsDialog() },
+            onClaimQuest = { questId -> viewModel.claimDailyQuest(questId) },
+            onClaimAll = { viewModel.claimAllCompletedDailyQuests() }
+        )
+    }
+
     if (state.isExpandConfirmOpen) {
         ExpandFarmConfirmDialog(
             farmGrid = state.farmGrid,
@@ -299,6 +311,7 @@ private fun FarmMapViewport(
     moveSourceTile: FarmTile?,
     seasonalBonusCrops: Set<String>,
     onTileClick: (FarmTile) -> Unit,
+    onDismissSprinklerHighlight: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var zoom by remember { mutableStateOf(1f) }
@@ -410,7 +423,16 @@ private fun FarmMapViewport(
                     }
                 }
         ) {
-            // Transformed Farm Grid Canvas
+        val selectedSprinkler = selectedTile?.takeIf { it.structure is TileStructure.Sprinkler }
+        val sprinklerAffectedCoords = remember(farmGrid, selectedSprinkler) {
+            if (selectedSprinkler != null) {
+                FarmGridConfig.getSprinklerAffectedCoordinates(farmGrid, selectedSprinkler)
+            } else {
+                emptySet()
+            }
+        }
+
+        // Transformed Farm Grid Canvas
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -426,6 +448,7 @@ private fun FarmMapViewport(
                     farmGrid = farmGrid,
                     selectedTile = selectedTile,
                     moveSourceTile = moveSourceTile,
+                    sprinklerAffectedCoords = sprinklerAffectedCoords,
                     seasonalBonusCrops = seasonalBonusCrops,
                     onTileClick = onTileClick
                 )
@@ -448,6 +471,29 @@ private fun FarmMapViewport(
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
             )
         }
+
+        // Sprinkler Affected Area Info Pill (Top-End) when a sprinkler is clicked
+        val activeSprinklerStruct = selectedTile?.structure as? TileStructure.Sprinkler
+        if (activeSprinklerStruct != null) {
+            val span = (activeSprinklerStruct.range * 2) + 1
+            val wateredCount = FarmGridConfig.getSprinklerAffectedCoordinates(farmGrid, selectedTile).size - 1
+            Surface(
+                color = Color(0xE60277BD),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(10.dp)
+                    .clickable(onClick = onDismissSprinklerHighlight)
+            ) {
+                Text(
+                    text = "🚰 Sprinkler ${span}×${span} ($wateredCount tiles • 2x speed) ✕",
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                )
+            }
+        }
     }
 }
 
@@ -456,6 +502,7 @@ private fun SingleFarmGridCard(
     farmGrid: FarmGrid,
     selectedTile: FarmTile?,
     moveSourceTile: FarmTile?,
+    sprinklerAffectedCoords: Set<Pair<Int, Int>>,
     seasonalBonusCrops: Set<String>,
     onTileClick: (FarmTile) -> Unit
 ) {
@@ -482,11 +529,13 @@ private fun SingleFarmGridCard(
                     row.forEach { tile ->
                         val isSelected = selectedTile?.x == tile.x && selectedTile.y == tile.y
                         val isMoveSource = moveSourceTile?.x == tile.x && moveSourceTile.y == tile.y
+                        val isInSprinklerRange = sprinklerAffectedCoords.contains(tile.x to tile.y) && !isSelected
 
                         FarmTileCell(
                             tile = tile,
                             isSelected = isSelected,
                             isMoveSource = isMoveSource,
+                            isInSprinklerRange = isInSprinklerRange,
                             seasonalBonusCrops = seasonalBonusCrops,
                             onClick = { onTileClick(tile) },
                             modifier = Modifier.size(60.dp)
@@ -505,6 +554,8 @@ private fun FarmTopBar(
     seasonTimerSec: Int,
     seasonalBonusCrops: Set<String>,
     silo: Silo,
+    unclaimedQuestsCount: Int,
+    onOpenQuests: () -> Unit,
     onOpenSilo: () -> Unit,
     onOpenPrestige: () -> Unit,
     onOpenBackup: () -> Unit
@@ -612,7 +663,7 @@ private fun FarmTopBar(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            // Row 2: Season & Seasonal Bonus Crops
+            // Row 2: Season, Daily Quests & Seasonal Bonus Crops
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -632,18 +683,38 @@ private fun FarmTopBar(
                     )
                 }
 
-                // Active Seasonal Bonus Crops
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(text = "2x Bonus Crops: ", fontSize = 11.sp, color = Color.LightGray)
-                    if (seasonalBonusCrops.isEmpty()) {
-                        Text(text = "None", fontSize = 11.sp, color = Color.Gray)
-                    } else {
-                        seasonalBonusCrops.forEach { cropId ->
-                            CropCatalog.getCropById(cropId)?.let { crop ->
-                                Text(text = crop.icon, fontSize = 16.sp)
+                    // Daily Quests Button
+                    Surface(
+                        color = if (unclaimedQuestsCount > 0) Color(0xFFFF8F00) else Color(0xFF388E3C),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.clickable(onClick = onOpenQuests)
+                    ) {
+                        Text(
+                            text = if (unclaimedQuestsCount > 0) "📜 Quests ($unclaimedQuestsCount)" else "📜 Quests",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+
+                    // Active Seasonal Bonus Crops
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(text = "2x:", fontSize = 11.sp, color = Color.LightGray)
+                        if (seasonalBonusCrops.isEmpty()) {
+                            Text(text = "None", fontSize = 11.sp, color = Color.Gray)
+                        } else {
+                            seasonalBonusCrops.forEach { cropId ->
+                                CropCatalog.getCropById(cropId)?.let { crop ->
+                                    Text(text = crop.icon, fontSize = 15.sp)
+                                }
                             }
                         }
                     }
@@ -658,17 +729,26 @@ private fun FarmTileCell(
     tile: FarmTile,
     isSelected: Boolean,
     isMoveSource: Boolean,
+    isInSprinklerRange: Boolean,
     seasonalBonusCrops: Set<String>,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val borderColor = when {
         isMoveSource -> Color(0xFF0288D1)
+        isSelected && tile.structure is TileStructure.Sprinkler -> Color(0xFF01579B)
+        isInSprinklerRange -> Color(0xFF0288D1)
         isSelected -> Color(0xFFFF9800)
         (tile.structure as? TileStructure.CropPlot)?.isWatered == true -> Color(0xFF29B6F6)
         else -> Color(0xFFAED581)
     }
-    val borderWidth = if (isMoveSource) 3.dp else if (isSelected) 2.dp else 1.dp
+    val borderWidth = when {
+        isMoveSource -> 3.dp
+        isSelected && tile.structure is TileStructure.Sprinkler -> 3.dp
+        isInSprinklerRange -> 2.5.dp
+        isSelected -> 2.dp
+        else -> 1.dp
+    }
 
     val tileBg = when (tile.structure) {
         is TileStructure.CropPlot -> Color(0xFF795548) // Soil brown
@@ -811,6 +891,27 @@ private fun FarmTileCell(
             }
             is TileStructure.Empty -> {
                 Text(text = "+", fontSize = 14.sp, color = Color(0xFF558B2F), textAlign = TextAlign.Center)
+            }
+        }
+
+        if (isInSprinklerRange) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(Color(0x5529B6F6))
+            )
+            Surface(
+                color = Color(0xCC0288D1),
+                shape = RoundedCornerShape(4.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(2.dp)
+            ) {
+                Text(
+                    text = "💧",
+                    fontSize = 8.sp,
+                    modifier = Modifier.padding(horizontal = 2.dp)
+                )
             }
         }
 
