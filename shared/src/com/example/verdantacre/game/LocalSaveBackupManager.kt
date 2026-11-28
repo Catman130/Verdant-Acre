@@ -7,7 +7,13 @@ import com.example.verdantacre.writeStorage
 
 object LocalSaveBackupManager {
 
-    fun exportBackupPayload(state: GameState): String {
+    private const val AUTOSAVE_KEY = "autosave"
+    private const val MANUAL_BACKUP_KEY = "farm_backup"
+
+    fun exportBackupPayload(
+        state: GameState,
+        timestampMillis: Long = getCurrentTimeMillis()
+    ): String {
         val builder = StringBuilder()
         builder.appendLine("VERDANT_ACRE_BACKUP_V3")
         builder.appendLine("COINS:${state.player.coins}")
@@ -17,6 +23,8 @@ object LocalSaveBackupManager {
         builder.appendLine("CROPS_SOLD:${state.player.totalCropsSold}")
         builder.appendLine("TIER_CROPS_SOLD:${state.player.currentTierCropsSold}")
         builder.appendLine("SEASON:${state.season.name}")
+        builder.appendLine("SEASON_TIMER:${state.seasonTimerSeconds}")
+        builder.appendLine("BONUS_CROPS:${state.seasonalBonusCrops.joinToString(",")}")
 
         val storageEntries = state.silo.storage.entries.joinToString(",") { (k, v) -> "$k:$v" }
         builder.appendLine("SILO_STORAGE:$storageEntries")
@@ -57,14 +65,31 @@ object LocalSaveBackupManager {
             }
         }
         builder.appendLine("FARM_TILES:${tileEntries.joinToString(";")}")
-        builder.appendLine("TIMESTAMP:${getCurrentTimeMillis()}")
+        builder.appendLine("TIMESTAMP:$timestampMillis")
         return builder.toString()
     }
 
     fun exportSaveToFile(state: GameState): String {
         val payload = exportBackupPayload(state)
-        writeStorage("farm_backup", payload)
+        writeStorage(MANUAL_BACKUP_KEY, payload)
         return payload
+    }
+
+    fun saveAutoSave(
+        state: GameState,
+        timestampMillis: Long = getCurrentTimeMillis()
+    ): String {
+        val payload = exportBackupPayload(state, timestampMillis = timestampMillis)
+        writeStorage(AUTOSAVE_KEY, payload)
+        return payload
+    }
+
+    fun loadAutoSave(): Result<GameState> {
+        val payload = readStorage(AUTOSAVE_KEY)
+        if (payload.isNullOrBlank()) {
+            return Result.failure(IllegalStateException("No autosave found"))
+        }
+        return importSaveFromPayload(payload).map { it.copy(toastMessage = null) }
     }
 
     fun importSaveFromPayload(payloadText: String): Result<GameState> {
@@ -83,6 +108,9 @@ object LocalSaveBackupManager {
             var cropsSold = 0
             var tierCropsSold: Int? = null
             var season = Season.SPRING
+            var seasonTimerSeconds = SeasonConfig.SEASON_DURATION_SECONDS
+            var hasBonusCropsField = false
+            val bonusCropsSet = mutableSetOf<String>()
             var legacySiloLevel: Int? = null
             val storageMap = mutableMapOf<String, Int>()
             var ts = 0L
@@ -103,6 +131,18 @@ object LocalSaveBackupManager {
                         "CROPS_SOLD" -> cropsSold = parts[1].toIntOrNull() ?: 0
                         "TIER_CROPS_SOLD" -> tierCropsSold = parts[1].toIntOrNull()?.coerceAtLeast(0)
                         "SEASON" -> season = try { Season.valueOf(parts[1]) } catch (_: Exception) { Season.SPRING }
+                        "SEASON_TIMER" -> {
+                            seasonTimerSeconds = parts[1].toIntOrNull()
+                                ?.coerceIn(1, SeasonConfig.SEASON_DURATION_SECONDS)
+                                ?: SeasonConfig.SEASON_DURATION_SECONDS
+                        }
+                        "BONUS_CROPS" -> {
+                            hasBonusCropsField = true
+                            parts[1].split(",")
+                                .map { it.trim() }
+                                .filter { it.isNotBlank() && CropCatalog.getCropById(it) != null }
+                                .forEach { bonusCropsSet.add(it) }
+                        }
                         "SILO_LEVEL" -> legacySiloLevel = parts[1].toIntOrNull()
                         "SILO_STORAGE" -> {
                             val items = parts[1].split(",")
@@ -233,6 +273,11 @@ object LocalSaveBackupManager {
             val restoredGrid = FarmGridConfig.refreshWateredState(baseGrid)
 
             val resolvedTierCropsSold = tierCropsSold ?: if (tier == 0) cropsSold else 0
+            val resolvedBonusCrops = if (hasBonusCropsField) {
+                bonusCropsSet.toSet()
+            } else {
+                SeasonConfig.rollSeasonalBonusCrops(CropCatalog.ALL_CROPS)
+            }
             val restoredState = GameState(
                 player = Player(
                     coins = coins,
@@ -244,6 +289,8 @@ object LocalSaveBackupManager {
                 ),
                 farmGrid = restoredGrid,
                 season = season,
+                seasonTimerSeconds = seasonTimerSeconds,
+                seasonalBonusCrops = resolvedBonusCrops,
                 silo = Silo(maxCapacity = restoredGrid.totalSiloCapacity(), storage = storageMap),
                 toastMessage = "Farm progress restored successfully from backup!",
                 lastSavedTimestampMillis = if (ts > 0L) ts else getCurrentTimeMillis()
@@ -255,7 +302,7 @@ object LocalSaveBackupManager {
     }
 
     fun importSaveFromFile(): Result<GameState> {
-        val payload = readStorage("farm_backup")
+        val payload = readStorage(MANUAL_BACKUP_KEY)
         if (payload.isNullOrBlank()) {
             return Result.failure(IllegalStateException("No local farm backup file found! Export a backup first."))
         }

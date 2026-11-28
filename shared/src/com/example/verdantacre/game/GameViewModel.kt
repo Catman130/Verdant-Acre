@@ -2,6 +2,7 @@ package com.example.verdantacre.game
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.verdantacre.getCurrentTimeMillis
 import com.example.verdantacre.model.*
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -30,6 +31,7 @@ data class GameState(
     val silo: Silo = Silo(maxCapacity = 0),
     val selectedTile: FarmTile? = null,
     val isPlantPickerOpen: Boolean = false,
+    val isAnimalPickerOpen: Boolean = false,
     val isBuildMenuOpen: Boolean = false,
     val isSiloDialogOpen: Boolean = false,
     val isPrestigeDialogOpen: Boolean = false,
@@ -44,15 +46,62 @@ data class GameState(
     val lastSavedTimestampMillis: Long = 0L
 )
 
-class GameViewModel : ViewModel() {
+class GameViewModel(
+    autoLoad: Boolean = true,
+    startLoop: Boolean = true
+) : ViewModel() {
 
     private val _uiState = MutableStateFlow(GameState())
     val uiState: StateFlow<GameState> = _uiState.asStateFlow()
 
     private var gameLoopJob: Job? = null
+    private var secondsSinceLastAutoSave = 0
+    private var wasBackgrounded = false
 
     init {
-        startRealTimeLoop()
+        if (autoLoad) {
+            loadAutoSaveIfPresent()
+        }
+        if (startLoop) {
+            startRealTimeLoop()
+        }
+    }
+
+    private fun loadAutoSaveIfPresent() {
+        val result = LocalSaveBackupManager.loadAutoSave()
+        if (result.isSuccess) {
+            val restoredState = result.getOrThrow()
+            _uiState.value = restoredState
+            if (restoredState.lastSavedTimestampMillis > 0L) {
+                processOfflineTime(restoredState.lastSavedTimestampMillis, getCurrentTimeMillis())
+            }
+        }
+    }
+
+    fun saveNow() {
+        val now = getCurrentTimeMillis()
+        _uiState.update { it.copy(lastSavedTimestampMillis = now) }
+        LocalSaveBackupManager.saveAutoSave(_uiState.value, timestampMillis = now)
+        secondsSinceLastAutoSave = 0
+    }
+
+    fun onAppBackgrounded() {
+        wasBackgrounded = true
+        saveNow()
+    }
+
+    fun onAppResumed() {
+        if (!wasBackgrounded) return
+        wasBackgrounded = false
+        val lastSaved = _uiState.value.lastSavedTimestampMillis
+        if (lastSaved > 0L) {
+            processOfflineTime(lastSaved, getCurrentTimeMillis())
+        }
+    }
+
+    override fun onCleared() {
+        saveNow()
+        super.onCleared()
     }
 
     private fun startRealTimeLoop() {
@@ -129,6 +178,11 @@ class GameViewModel : ViewModel() {
                 activePlacement = updatedPlacement
             )
         }
+
+        secondsSinceLastAutoSave++
+        if (secondsSinceLastAutoSave >= 5) {
+            saveNow()
+        }
     }
 
     fun selectTile(tile: FarmTile) {
@@ -170,6 +224,7 @@ class GameViewModel : ViewModel() {
             it.copy(
                 activePlacement = selection,
                 isPlantPickerOpen = false,
+                isAnimalPickerOpen = false,
                 isBuildMenuOpen = false,
                 toastMessage = when (selection) {
                     is PlacementSelection.PlantCrop -> "Targeting: Plant ${selection.crop.name} (${selection.crop.seedCost} 🪙). Tap an empty plot!"
@@ -296,6 +351,7 @@ class GameViewModel : ViewModel() {
                 toastMessage = if (wasSwap) "Swapped tiles!" else "Moved tile!"
             )
         }
+        saveNow()
     }
 
     private fun plantCropOnSpecificTile(target: FarmTile, crop: Crop) {
@@ -323,6 +379,7 @@ class GameViewModel : ViewModel() {
                 toastMessage = "Planted ${crop.name} (-${crop.seedCost} 🪙)!"
             )
         }
+        saveNow()
     }
 
     private fun assignAnimalToSpecificTile(target: FarmTile, animal: Animal) {
@@ -348,6 +405,7 @@ class GameViewModel : ViewModel() {
                 toastMessage = "Bought ${animal.name} (-${animal.buyCost} 🪙)!"
             )
         }
+        saveNow()
     }
 
     private fun buildStructureOnSpecificTile(target: FarmTile, buildingType: BuildingType) {
@@ -385,6 +443,7 @@ class GameViewModel : ViewModel() {
                 toastMessage = "Built ${buildingType.displayName} (-${buildingType.cost} 🪙)!"
             )
         }
+        saveNow()
     }
 
     fun getEmptyCropPlotsCount(): Int {
@@ -414,6 +473,14 @@ class GameViewModel : ViewModel() {
 
     fun closePlantPicker() {
         _uiState.update { it.copy(isPlantPickerOpen = false) }
+    }
+
+    fun openAnimalPicker() {
+        _uiState.update { it.copy(isAnimalPickerOpen = true) }
+    }
+
+    fun closeAnimalPicker() {
+        _uiState.update { it.copy(isAnimalPickerOpen = false) }
     }
 
     fun openBuildMenu() {
@@ -490,6 +557,7 @@ class GameViewModel : ViewModel() {
                 toastMessage = "Expanded farm to ${expandedGrid.size}x${expandedGrid.size} (+1 tile in all directions)!"
             )
         }
+        saveNow()
     }
 
     fun plantCrop(crop: Crop) {
@@ -549,15 +617,20 @@ class GameViewModel : ViewModel() {
 
         val totalCost = plantedCount * crop.seedCost
         val updatedGrid = FarmGridConfig.refreshWateredState(state.farmGrid.copy(tiles = updatedTiles))
+        val remainingEmptyPlots = updatedGrid.allTiles().count {
+            val struct = it.structure
+            struct is TileStructure.CropPlot && struct.crop == null
+        }
 
         _uiState.update { st ->
             st.copy(
                 player = st.player.spendCoins(totalCost),
                 farmGrid = updatedGrid,
-                isPlantPickerOpen = false,
+                isPlantPickerOpen = st.isPlantPickerOpen && remainingEmptyPlots > 0,
                 toastMessage = "Planted $plantedCount x ${crop.name} (-$totalCost 🪙)!"
             )
         }
+        saveNow()
     }
 
     fun assignAnimal(animal: Animal) {
@@ -616,13 +689,21 @@ class GameViewModel : ViewModel() {
         }
 
         val totalCost = addedCount * animal.buyCost
+        val updatedGrid = state.farmGrid.copy(tiles = updatedTiles)
+        val remainingEmptyPens = updatedGrid.allTiles().count {
+            val struct = it.structure
+            struct is TileStructure.AnimalPen && struct.animal == null
+        }
+
         _uiState.update { st ->
             st.copy(
                 player = st.player.spendCoins(totalCost),
-                farmGrid = st.farmGrid.copy(tiles = updatedTiles),
+                farmGrid = updatedGrid,
+                isAnimalPickerOpen = st.isAnimalPickerOpen && remainingEmptyPens > 0,
                 toastMessage = "Bought $addedCount x ${animal.name} (-$totalCost 🪙)!"
             )
         }
+        saveNow()
     }
 
     fun harvestAllReady() {
@@ -692,6 +773,7 @@ class GameViewModel : ViewModel() {
                 toastMessage = "Harvested $harvestedCount item(s) into Silo!"
             )
         }
+        saveNow()
     }
 
     fun harvestTile(tile: FarmTile) {
@@ -727,6 +809,7 @@ class GameViewModel : ViewModel() {
                         toastMessage = "Harvested ${crop.name}! Stored in Silo."
                     )
                 }
+                saveNow()
             }
             is TileStructure.AnimalPen -> {
                 val animal = struct.animal ?: return
@@ -758,6 +841,7 @@ class GameViewModel : ViewModel() {
                         toastMessage = "Harvested ${animal.productName}! Stored in Silo."
                     )
                 }
+                saveNow()
             }
             else -> {}
         }
@@ -792,6 +876,7 @@ class GameViewModel : ViewModel() {
                 toastMessage = "Upgraded Silo to Level ${upgradedSilo.level}/${SiloConfig.MAX_LEVEL} (Total Capacity: ${updatedTotalSilo.maxCapacity})!"
             )
         }
+        saveNow()
     }
 
     fun openDemolishConfirm(tile: FarmTile) {
@@ -839,6 +924,7 @@ class GameViewModel : ViewModel() {
                 toastMessage = "Demolished structure! Refunded $refundAmount coins (50%)."
             )
         }
+        saveNow()
     }
 
     fun openBackupDialog() {
@@ -874,6 +960,7 @@ class GameViewModel : ViewModel() {
                 toastMessage = "Farm progress restored from local backup file!"
             )
         }
+        saveNow()
     }
 
     fun importFarmBackupFromPayload(payloadText: String) {
@@ -890,6 +977,7 @@ class GameViewModel : ViewModel() {
                 toastMessage = "Farm progress restored from backup code!"
             )
         }
+        saveNow()
     }
 
     fun openLocalResetConfirm() {
@@ -907,6 +995,7 @@ class GameViewModel : ViewModel() {
             toastMessage = "Local farm has been reset to a blank starter farm!"
         )
         _uiState.value = defaultState
+        saveNow()
     }
 
     fun sellSiloItem(itemId: String, quantityToSell: Int = 1) {
@@ -942,6 +1031,7 @@ class GameViewModel : ViewModel() {
                 toastMessage = "Sold $actualQuantity x $itemName for $totalEarned coins$bonusText"
             )
         }
+        saveNow()
     }
 
     fun sellAllSilo() {
@@ -977,6 +1067,7 @@ class GameViewModel : ViewModel() {
                 toastMessage = "Sold all Silo inventory for $totalCoins coins!"
             )
         }
+        saveNow()
     }
 
     fun performTierLevelUp() {
@@ -998,6 +1089,7 @@ class GameViewModel : ViewModel() {
                 toastMessage = "🎉 Level Up! Reached Tier ${newPlayer.tier}! Max player level is now ${newPlayer.maxLevelForTier}!"
             )
         }
+        saveNow()
     }
 
     fun processOfflineTime(lastTimestampMillis: Long, currentTimestampMillis: Long) {
@@ -1026,6 +1118,7 @@ class GameViewModel : ViewModel() {
                 offlineWelcomeResult = result
             )
         }
+        saveNow()
     }
 
     fun dismissOfflineWelcome() {

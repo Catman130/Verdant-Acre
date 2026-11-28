@@ -2,9 +2,11 @@ package com.example.verdantacre
 
 import com.example.verdantacre.game.BuildingType
 import com.example.verdantacre.game.GameState
+import com.example.verdantacre.game.GameViewModel
 import com.example.verdantacre.game.LocalSaveBackupManager
 import com.example.verdantacre.game.OfflineProgressManager
 import com.example.verdantacre.model.*
+import com.example.verdantacre.ui.CropVisualRegistry
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -440,29 +442,34 @@ class FarmingGameTest {
 
     @Test
     fun testLocalSaveBackupFilePersistence() {
-        val grid = FarmGridConfig.createBlankFarm()
-            .updateTile(0, 0) { it.copy(structure = TileStructure.SiloBuilding(level = 3)) }
-        val originalState = GameState(
-            player = Player(coins = 90_000, level = 20, tier = 2),
-            farmGrid = grid,
-            season = Season.AUTUMN,
-            silo = Silo(maxCapacity = grid.totalSiloCapacity(), storage = mapOf("pumpkin" to 50))
-        )
+        val previousBackup = readStorage("farm_backup")
+        try {
+            val grid = FarmGridConfig.createBlankFarm()
+                .updateTile(0, 0) { it.copy(structure = TileStructure.SiloBuilding(level = 3)) }
+            val originalState = GameState(
+                player = Player(coins = 90_000, level = 20, tier = 2),
+                farmGrid = grid,
+                season = Season.AUTUMN,
+                silo = Silo(maxCapacity = grid.totalSiloCapacity(), storage = mapOf("pumpkin" to 50))
+            )
 
-        // Export save to file
-        LocalSaveBackupManager.exportSaveToFile(originalState)
+            // Export save to file
+            LocalSaveBackupManager.exportSaveToFile(originalState)
 
-        // Import save from file
-        val fileResult = LocalSaveBackupManager.importSaveFromFile()
-        assertTrue(fileResult.isSuccess, "Importing from saved file should succeed")
+            // Import save from file
+            val fileResult = LocalSaveBackupManager.importSaveFromFile()
+            assertTrue(fileResult.isSuccess, "Importing from saved file should succeed")
 
-        val restoredState = fileResult.getOrThrow()
-        assertEquals(90_000L, restoredState.player.coins)
-        assertEquals(20, restoredState.player.level)
-        assertEquals(2, restoredState.player.tier)
-        assertEquals(Season.AUTUMN, restoredState.season)
-        assertEquals(150, restoredState.silo.maxCapacity)
-        assertEquals(50, restoredState.silo.storage["pumpkin"])
+            val restoredState = fileResult.getOrThrow()
+            assertEquals(90_000L, restoredState.player.coins)
+            assertEquals(20, restoredState.player.level)
+            assertEquals(2, restoredState.player.tier)
+            assertEquals(Season.AUTUMN, restoredState.season)
+            assertEquals(150, restoredState.silo.maxCapacity)
+            assertEquals(50, restoredState.silo.storage["pumpkin"])
+        } finally {
+            writeStorage("farm_backup", previousBackup ?: "")
+        }
     }
 
     @Test
@@ -574,5 +581,173 @@ class FarmingGameTest {
 
         val unknownCropPlot = edgeRestored.farmGrid.getTile(1, 3)?.structure as TileStructure.CropPlot
         assertNull(unknownCropPlot.crop)
+    }
+
+    @Test
+    fun testAutoSaveRoundTripAndSeasonState() {
+        val previousAutoSave = readStorage("autosave")
+        try {
+            val wheat = CropCatalog.getCropById("wheat")!!
+            val grid = FarmGridConfig.createBlankFarm()
+                .updateTile(1, 1) { it.copy(structure = TileStructure.SiloBuilding(level = 2)) }
+                .updateTile(2, 2) { it.copy(structure = TileStructure.CropPlot(crop = wheat, growthProgressSec = 2.0f)) }
+
+            val state = GameState(
+                player = Player(coins = 888, xp = 35, level = 2, tier = 0),
+                farmGrid = grid,
+                season = Season.WINTER,
+                seasonTimerSeconds = 142,
+                seasonalBonusCrops = setOf("wheat", "carrot"),
+                silo = Silo(maxCapacity = grid.totalSiloCapacity(), storage = mapOf("wheat" to 7))
+            )
+
+            LocalSaveBackupManager.saveAutoSave(state, timestampMillis = 1_750_000_000_000L)
+
+            val loaded = LocalSaveBackupManager.loadAutoSave().getOrThrow()
+            assertEquals(888L, loaded.player.coins)
+            assertEquals(Season.WINTER, loaded.season)
+            assertEquals(142, loaded.seasonTimerSeconds)
+            assertEquals(setOf("wheat", "carrot"), loaded.seasonalBonusCrops)
+            assertEquals(100, loaded.silo.maxCapacity)
+            assertEquals(7, loaded.silo.storage["wheat"])
+            assertEquals(TileStructure.SiloBuilding(level = 2), loaded.farmGrid.getTile(1, 1)?.structure)
+            val cropPlot = loaded.farmGrid.getTile(2, 2)?.structure as TileStructure.CropPlot
+            assertEquals("wheat", cropPlot.crop?.id)
+            assertEquals(2.0f, cropPlot.growthProgressSec)
+            assertNull(loaded.toastMessage, "Silent autosave restore should not show a toast")
+        } finally {
+            writeStorage("autosave", previousAutoSave ?: "")
+        }
+    }
+
+    @Test
+    fun testViewModelAutoSavesAndRestoresAcrossRestart() {
+        val previousAutoSave = readStorage("autosave")
+        try {
+            writeStorage("autosave", "")
+
+            // Session 1: Build a Silo, Crop Plot, and plant Wheat
+            val vm1 = GameViewModel(autoLoad = true, startLoop = false)
+            assertEquals(FarmGridConfig.STARTING_COINS, vm1.uiState.value.player.coins)
+
+            vm1.enterPlacementMode(PlacementSelection.Build(BuildingType.SILO))
+            vm1.onTileClick(vm1.uiState.value.farmGrid.getTile(0, 0)!!)
+            vm1.enterPlacementMode(PlacementSelection.Build(BuildingType.CROP_PLOT))
+            vm1.onTileClick(vm1.uiState.value.farmGrid.getTile(1, 1)!!)
+            val wheat = CropCatalog.getCropById("wheat")!!
+            vm1.enterPlacementMode(PlacementSelection.PlantCrop(wheat))
+            vm1.onTileClick(vm1.uiState.value.farmGrid.getTile(1, 1)!!)
+
+            val expectedCoins = FarmGridConfig.STARTING_COINS - BuildingType.SILO.cost - BuildingType.CROP_PLOT.cost - wheat.seedCost
+            assertEquals(expectedCoins, vm1.uiState.value.player.coins)
+
+            // Simulate full app close & relaunch with a brand new GameViewModel
+            val vm2 = GameViewModel(autoLoad = true, startLoop = false)
+            assertEquals(expectedCoins, vm2.uiState.value.player.coins)
+            assertEquals(50, vm2.uiState.value.silo.maxCapacity)
+            assertEquals(TileStructure.SiloBuilding(level = 1), vm2.uiState.value.farmGrid.getTile(0, 0)?.structure)
+            val restoredPlot = vm2.uiState.value.farmGrid.getTile(1, 1)?.structure as TileStructure.CropPlot
+            assertEquals("wheat", restoredPlot.crop?.id)
+
+            // Resetting local farm persists the reset across restart
+            vm2.confirmResetLocalFarm()
+            val vm3 = GameViewModel(autoLoad = true, startLoop = false)
+            assertEquals(FarmGridConfig.STARTING_COINS, vm3.uiState.value.player.coins)
+            assertTrue(vm3.uiState.value.farmGrid.allTiles().all { it.structure is TileStructure.Empty })
+            assertEquals(0, vm3.uiState.value.silo.maxCapacity)
+        } finally {
+            writeStorage("autosave", previousAutoSave ?: "")
+        }
+    }
+
+    @Test
+    fun testAllCropsHaveDedicatedVisualArtwork() {
+        assertEquals(24, CropCatalog.ALL_CROPS.size)
+        for (crop in CropCatalog.ALL_CROPS) {
+            assertTrue(
+                CropVisualRegistry.hasVisual(crop.id),
+                "Expected dedicated growing/ripe visual for crop '${crop.id}'"
+            )
+        }
+    }
+
+    @Test
+    fun testCropAndAnimalPickerStayOpenWhenEmptyTargetsRemain() {
+        val vm = GameViewModel(autoLoad = false, startLoop = false)
+
+        // Build 2 crop plots and 2 animal pens
+        vm.enterPlacementMode(PlacementSelection.Build(BuildingType.CROP_PLOT))
+        vm.onTileClick(vm.uiState.value.farmGrid.getTile(0, 0)!!)
+        vm.onTileClick(vm.uiState.value.farmGrid.getTile(0, 1)!!)
+        vm.enterPlacementMode(PlacementSelection.Build(BuildingType.ANIMAL_PEN))
+        vm.onTileClick(vm.uiState.value.farmGrid.getTile(1, 0)!!)
+        vm.onTileClick(vm.uiState.value.farmGrid.getTile(1, 1)!!)
+        vm.cancelPlacementMode()
+
+        // Open plant picker and enter placement mode -> closes picker
+        vm.openPlantPicker()
+        assertTrue(vm.uiState.value.isPlantPickerOpen)
+        val wheat = CropCatalog.getCropById("wheat")!!
+        vm.enterPlacementMode(PlacementSelection.PlantCrop(wheat))
+        assertFalse(vm.uiState.value.isPlantPickerOpen)
+
+        // Open plant picker and plant all when all plots can be filled -> closes picker
+        vm.openPlantPicker()
+        vm.plantAllCrops(wheat)
+        assertEquals(0, vm.getEmptyCropPlotsCount())
+        assertFalse(vm.uiState.value.isPlantPickerOpen)
+
+        // Open animal picker and enter placement mode -> closes picker
+        vm.openAnimalPicker()
+        assertTrue(vm.uiState.value.isAnimalPickerOpen)
+        val chicken = AnimalCatalog.getAnimalById("chicken")!!
+        vm.enterPlacementMode(PlacementSelection.AddAnimal(chicken))
+        assertFalse(vm.uiState.value.isAnimalPickerOpen)
+
+        // Open animal picker and buy all when all pens can be filled -> closes picker
+        vm.openAnimalPicker()
+        vm.assignAllAnimals(chicken)
+        assertEquals(0, vm.getEmptyAnimalPensCount())
+        assertFalse(vm.uiState.value.isAnimalPickerOpen)
+
+        // Partial crop affordance: 1500 - 1 Silo (400) - 21 Crop Plots (1050) = 50 coins left.
+        // Planting Wheat (5 coins each) fills 10 of 21 plots and leaves 11 empty -> picker stays open.
+        val vmPartialCrops = GameViewModel(autoLoad = false, startLoop = false)
+        vmPartialCrops.enterPlacementMode(PlacementSelection.Build(BuildingType.SILO))
+        vmPartialCrops.onTileClick(vmPartialCrops.uiState.value.farmGrid.getTile(0, 0)!!)
+        vmPartialCrops.enterPlacementMode(PlacementSelection.Build(BuildingType.CROP_PLOT))
+        var placedPlots = 0
+        for (r in 0 until 5) {
+            for (c in 0 until 5) {
+                if ((r == 0 && c == 0) || placedPlots >= 21) continue
+                vmPartialCrops.onTileClick(vmPartialCrops.uiState.value.farmGrid.getTile(r, c)!!)
+                placedPlots++
+            }
+        }
+        assertEquals(50L, vmPartialCrops.uiState.value.player.coins)
+        assertEquals(21, vmPartialCrops.getEmptyCropPlotsCount())
+
+        vmPartialCrops.openPlantPicker()
+        vmPartialCrops.plantAllCrops(wheat)
+        assertEquals(11, vmPartialCrops.getEmptyCropPlotsCount())
+        assertTrue(vmPartialCrops.uiState.value.isPlantPickerOpen)
+
+        // Partial animal affordance: 1500 - 2 Silos (800) - 4 Animal Pens (600) = 100 coins left.
+        // Buying Chickens (75 coins each) fills 1 of 4 pens and leaves 3 empty -> picker stays open.
+        val vmPartialAnimals = GameViewModel(autoLoad = false, startLoop = false)
+        vmPartialAnimals.enterPlacementMode(PlacementSelection.Build(BuildingType.SILO))
+        vmPartialAnimals.onTileClick(vmPartialAnimals.uiState.value.farmGrid.getTile(0, 0)!!)
+        vmPartialAnimals.onTileClick(vmPartialAnimals.uiState.value.farmGrid.getTile(0, 1)!!)
+        vmPartialAnimals.enterPlacementMode(PlacementSelection.Build(BuildingType.ANIMAL_PEN))
+        for (c in 0 until 4) {
+            vmPartialAnimals.onTileClick(vmPartialAnimals.uiState.value.farmGrid.getTile(1, c)!!)
+        }
+        assertEquals(100L, vmPartialAnimals.uiState.value.player.coins)
+        assertEquals(4, vmPartialAnimals.getEmptyAnimalPensCount())
+
+        vmPartialAnimals.openAnimalPicker()
+        vmPartialAnimals.assignAllAnimals(chicken)
+        assertEquals(3, vmPartialAnimals.getEmptyAnimalPensCount())
+        assertTrue(vmPartialAnimals.uiState.value.isAnimalPickerOpen)
     }
 }

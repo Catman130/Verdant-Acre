@@ -3,6 +3,9 @@ package com.example.verdantacre
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.verdantacre.game.GameViewModel
 import com.example.verdantacre.ui.FarmScreen
@@ -13,15 +16,21 @@ import org.jetbrains.compose.reload.DevelopmentEntryPoint
 @DevelopmentEntryPoint
 fun App() {
     val viewModel = viewModel { GameViewModel() }
+    val lifecycleOwner = LocalLifecycleOwner.current
 
-    DisposableEffect(Unit) {
-        val now = getCurrentTimeMillis()
-        val lastSaved = viewModel.uiState.value.lastSavedTimestampMillis
-        if (lastSaved > 0L) {
-            viewModel.processOfflineTime(lastSaved, now)
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE,
+                Lifecycle.Event.ON_STOP -> viewModel.onAppBackgrounded()
+                Lifecycle.Event.ON_RESUME -> viewModel.onAppResumed()
+                else -> Unit
+            }
         }
+        lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
-            // State persistence hook
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            viewModel.saveNow()
         }
     }
 

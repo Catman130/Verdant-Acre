@@ -38,7 +38,6 @@ import kotlin.math.pow
 @Composable
 fun FarmScreen(viewModel: GameViewModel) {
     val state by viewModel.uiState.collectAsState()
-    var isAnimalPickerOpen by remember { mutableStateOf(false) }
 
     val moveSourceTile = (state.activePlacement as? PlacementSelection.Move)?.sourceTile
 
@@ -64,7 +63,7 @@ fun FarmScreen(viewModel: GameViewModel) {
                 isMoveActive = state.activePlacement is PlacementSelection.Move,
                 canExpand = state.farmGrid.canExpand,
                 onPlantClick = { viewModel.openPlantPicker() },
-                onAddAnimalClick = { isAnimalPickerOpen = true },
+                onAddAnimalClick = { viewModel.openAnimalPicker() },
                 onHarvestAllClick = { viewModel.harvestAllReady() },
                 onBuildClick = { viewModel.openBuildMenu() },
                 onMoveClick = {
@@ -179,25 +178,19 @@ fun FarmScreen(viewModel: GameViewModel) {
             emptyPlotsCount = viewModel.getEmptyCropPlotsCount(),
             seasonalBonusCrops = state.seasonalBonusCrops,
             onDismiss = { viewModel.closePlantPicker() },
-            onCropSelected = { crop -> viewModel.enterPlacementMode(PlacementSelection.PlantCrop(crop)) },
+            onPlaceCropOnTile = { crop -> viewModel.enterPlacementMode(PlacementSelection.PlantCrop(crop)) },
             onPlantAllCrops = { crop -> viewModel.plantAllCrops(crop) }
         )
     }
 
-    if (isAnimalPickerOpen) {
+    if (state.isAnimalPickerOpen) {
         AnimalPickerBottomSheet(
             playerLevel = state.player.level,
             playerCoins = state.player.coins,
             emptyPensCount = viewModel.getEmptyAnimalPensCount(),
-            onDismiss = { isAnimalPickerOpen = false },
-            onAnimalSelected = { animal ->
-                viewModel.enterPlacementMode(PlacementSelection.AddAnimal(animal))
-                isAnimalPickerOpen = false
-            },
-            onAddAllAnimals = { animal ->
-                viewModel.assignAllAnimals(animal)
-                isAnimalPickerOpen = false
-            }
+            onDismiss = { viewModel.closeAnimalPicker() },
+            onPlaceAnimalOnTile = { animal -> viewModel.enterPlacementMode(PlacementSelection.AddAnimal(animal)) },
+            onAddAllAnimals = { animal -> viewModel.assignAllAnimals(animal) }
         )
     }
 
@@ -696,39 +689,57 @@ private fun FarmTileCell(
         when (val struct = tile.structure) {
             is TileStructure.CropPlot -> {
                 if (struct.crop != null) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        val isReady = struct.isReadyForHarvest
-                        val isBonus = seasonalBonusCrops.contains(struct.crop.id)
+                    val isReady = struct.isReadyForHarvest
+                    val isBonus = seasonalBonusCrops.contains(struct.crop.id)
 
-                        Text(
-                            text = if (isReady) struct.crop.icon else "🌱",
-                            fontSize = 20.sp
-                        )
-
-                        if (!isReady) {
-                            val ratio = (struct.growthProgressSec / struct.crop.growthTimeSeconds).coerceIn(0f, 1f)
+                    if (!isReady) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                            modifier = Modifier.fillMaxSize().padding(3.dp)
+                        ) {
+                            CropGraphic(
+                                cropId = struct.crop.id,
+                                isReady = false,
+                                growthRatio = struct.growthRatio,
+                                modifier = Modifier.size(38.dp)
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
                             LinearProgressIndicator(
-                                progress = { ratio },
+                                progress = { struct.growthRatio },
                                 modifier = Modifier
-                                    .fillMaxWidth(0.8f)
+                                    .fillMaxWidth(0.82f)
                                     .height(3.dp),
                                 color = if (struct.isWatered) Color(0xFF0288D1) else Color(0xFF4CAF50)
                             )
-                        } else {
-                            Surface(
-                                color = Color(0xFFFF9800),
-                                shape = CircleShape
-                            ) {
-                                Text(
-                                    text = if (isBonus) "2x!" else "✨",
-                                    color = Color.White,
-                                    fontSize = 8.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(2.dp)
-                                )
+                        }
+                    } else {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CropGraphic(
+                                cropId = struct.crop.id,
+                                isReady = true,
+                                growthRatio = 1f,
+                                modifier = Modifier.size(46.dp)
+                            )
+                            if (isBonus) {
+                                Surface(
+                                    color = Color(0xFFFF9800),
+                                    shape = RoundedCornerShape(4.dp),
+                                    modifier = Modifier
+                                        .align(Alignment.TopStart)
+                                        .padding(2.dp)
+                                ) {
+                                    Text(
+                                        text = "2x",
+                                        color = Color.White,
+                                        fontSize = 8.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.dp)
+                                    )
+                                }
                             }
                         }
                     }

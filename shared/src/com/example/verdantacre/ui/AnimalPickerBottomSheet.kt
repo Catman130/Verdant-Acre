@@ -26,7 +26,7 @@ fun AnimalPickerBottomSheet(
     playerCoins: Long,
     emptyPensCount: Int,
     onDismiss: () -> Unit,
-    onAnimalSelected: (Animal) -> Unit,
+    onPlaceAnimalOnTile: (Animal) -> Unit,
     onAddAllAnimals: (Animal) -> Unit
 ) {
     var selectedTierFilter by remember { mutableStateOf<Int?>(null) }
@@ -40,8 +40,15 @@ fun AnimalPickerBottomSheet(
         }
     }
 
-    val activeAnimal = selectedAnimal ?: filteredAnimals.firstOrNull { playerLevel >= it.unlockLevel }
-    val affordableAddCount = if (activeAnimal != null && activeAnimal.buyCost > 0) {
+    val activeAnimal = selectedAnimal
+        ?.takeIf { sel -> filteredAnimals.any { it.id == sel.id } }
+        ?: filteredAnimals.firstOrNull { playerLevel >= it.unlockLevel }
+
+    val canPlaceActiveAnimal = activeAnimal != null &&
+        playerLevel >= activeAnimal.unlockLevel &&
+        playerCoins >= activeAnimal.buyCost
+
+    val affordableAddCount = if (activeAnimal != null && activeAnimal.buyCost > 0 && playerLevel >= activeAnimal.unlockLevel) {
         minOf(emptyPensCount, (playerCoins / activeAnimal.buyCost).toInt())
     } else 0
     val addAllCost = (activeAnimal?.buyCost ?: 0L) * affordableAddCount
@@ -69,14 +76,50 @@ fun AnimalPickerBottomSheet(
                     fontWeight = FontWeight.Bold
                 )
 
-                // Actionable Corner "Add All" Button
+                TextButton(
+                    onClick = onDismiss,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Text("✕ Close", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            // Explicit action buttons for the currently selected animal
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        activeAnimal?.let { animal -> onPlaceAnimalOnTile(animal) }
+                    },
+                    enabled = canPlaceActiveAnimal,
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = if (activeAnimal != null) {
+                            "🎯 Place ${activeAnimal.name} (${activeAnimal.buyCost} 🪙)"
+                        } else {
+                            "🎯 Place on Tile"
+                        },
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+
                 Button(
                     onClick = {
                         activeAnimal?.let { animal -> onAddAllAnimals(animal) }
                     },
                     enabled = affordableAddCount > 0 && activeAnimal != null,
+                    modifier = Modifier.weight(1f),
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF6D4C41)),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
                 ) {
                     Text(
                         text = if (activeAnimal != null && affordableAddCount > 0) {
@@ -85,7 +128,8 @@ fun AnimalPickerBottomSheet(
                             "🛖 Buy All ($emptyPensCount)"
                         },
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
                     )
                 }
             }
@@ -141,7 +185,7 @@ fun AnimalPickerBottomSheet(
                     val isActionable = isUnlocked && canAfford
                     val isSelected = activeAnimal?.id == animal.id
 
-                    val borderColor = if (isSelected && isActionable) {
+                    val borderColor = if (isSelected && isUnlocked) {
                         Color(0xFF6D4C41)
                     } else {
                         MaterialTheme.colorScheme.outlineVariant
@@ -152,13 +196,12 @@ fun AnimalPickerBottomSheet(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
                             .border(
-                                width = if (isSelected && isActionable) 3.dp else 1.dp,
+                                width = if (isSelected && isUnlocked) 3.dp else 1.dp,
                                 color = borderColor,
                                 shape = RoundedCornerShape(12.dp)
                             )
-                            .clickable(enabled = isActionable) {
+                            .clickable(enabled = isUnlocked) {
                                 selectedAnimal = animal
-                                onAnimalSelected(animal)
                             },
                         colors = CardDefaults.cardColors(
                             containerColor = if (isActionable) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)

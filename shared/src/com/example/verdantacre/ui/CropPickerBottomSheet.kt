@@ -27,7 +27,7 @@ fun CropPickerBottomSheet(
     emptyPlotsCount: Int,
     seasonalBonusCrops: Set<String>,
     onDismiss: () -> Unit,
-    onCropSelected: (Crop) -> Unit,
+    onPlaceCropOnTile: (Crop) -> Unit,
     onPlantAllCrops: (Crop) -> Unit
 ) {
     var selectedTierFilter by remember { mutableStateOf<Int?>(null) }
@@ -41,7 +41,18 @@ fun CropPickerBottomSheet(
         }
     }
 
-    val activeCrop = selectedCrop ?: filteredCrops.firstOrNull { player.level >= it.unlockLevel }
+    val activeCrop = selectedCrop
+        ?.takeIf { sel -> filteredCrops.any { it.id == sel.id } }
+        ?: filteredCrops.firstOrNull { player.level >= it.unlockLevel }
+
+    val canPlaceActiveCrop = activeCrop != null &&
+        player.level >= activeCrop.unlockLevel &&
+        player.canAfford(activeCrop.seedCost)
+
+    val affordablePlantCount = if (activeCrop != null && activeCrop.seedCost > 0 && player.level >= activeCrop.unlockLevel) {
+        minOf(emptyPlotsCount, (player.coins / activeCrop.seedCost).toInt())
+    } else 0
+    val plantAllCost = (activeCrop?.seedCost ?: 0L) * affordablePlantCount
 
     @Suppress("DEPRECATION")
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -66,19 +77,50 @@ fun CropPickerBottomSheet(
                     fontWeight = FontWeight.Bold
                 )
 
-                // Top Corner Actionable "Plant All" Button
-                val affordablePlantCount = if (activeCrop != null && activeCrop.seedCost > 0) {
-                    minOf(emptyPlotsCount, (player.coins / activeCrop.seedCost).toInt())
-                } else 0
-                val plantAllCost = (activeCrop?.seedCost ?: 0L) * affordablePlantCount
+                TextButton(
+                    onClick = onDismiss,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Text("✕ Close", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            // Explicit action buttons for the currently selected crop
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        activeCrop?.let { crop -> onPlaceCropOnTile(crop) }
+                    },
+                    enabled = canPlaceActiveCrop,
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = if (activeCrop != null) {
+                            "🎯 Place ${activeCrop.name} (${activeCrop.seedCost} 🪙)"
+                        } else {
+                            "🎯 Place on Tile"
+                        },
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
 
                 Button(
                     onClick = {
                         activeCrop?.let { crop -> onPlantAllCrops(crop) }
                     },
                     enabled = affordablePlantCount > 0 && activeCrop != null,
+                    modifier = Modifier.weight(1f),
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1B5E20)),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
                 ) {
                     Text(
                         text = if (activeCrop != null && affordablePlantCount > 0) {
@@ -87,7 +129,8 @@ fun CropPickerBottomSheet(
                             "🌱 Plant All ($emptyPlotsCount)"
                         },
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
                     )
                 }
             }
@@ -176,9 +219,8 @@ fun CropPickerBottomSheet(
                         isSelected = isSelected,
                         isSeasonalBonus = isSeasonalBonus,
                         onSelect = {
-                            if (isUnlocked && canAfford) {
+                            if (isUnlocked) {
                                 selectedCrop = crop
-                                onCropSelected(crop)
                             }
                         }
                     )
@@ -215,7 +257,7 @@ private fun CropCard(
         MaterialTheme.colorScheme.surface
     }
 
-    val borderColor = if (isSelected && isActionable) {
+    val borderColor = if (isSelected && isUnlocked) {
         Color(0xFF2E7D32)
     } else if (isSeasonalBonus && isActionable) {
         Color(0xFFFFB300)
@@ -228,11 +270,11 @@ private fun CropCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .border(
-                width = if (isSelected && isActionable) 3.dp else if (isSeasonalBonus && isActionable) 2.dp else 1.dp,
+                width = if (isSelected && isUnlocked) 3.dp else if (isSeasonalBonus && isActionable) 2.dp else 1.dp,
                 color = borderColor,
                 shape = RoundedCornerShape(12.dp)
             )
-            .clickable(enabled = isActionable, onClick = onSelect),
+            .clickable(enabled = isUnlocked, onClick = onSelect),
         colors = CardDefaults.cardColors(containerColor = bgColor)
     ) {
         Box(modifier = Modifier.padding(10.dp)) {
